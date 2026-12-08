@@ -1,0 +1,937 @@
+/**
+ * ReceiptPulse - Background Service Worker
+ * Coordinates order collection across tabs and manages state
+ */
+
+// State management
+let collectionState = {
+  isCollecting: false,
+  currentPage: 1,
+  pageLimit: 0,
+  orders: [],
+  tabId: null,
+  retryCount: 0,
+  maxRetries: 3
+};
+
+// Export progress state
+let exportState = {
+  isExporting: false,
+  current: 0,
+  total: 0,
+  cancelled: false,
+  tabId: null,
+  completedOrderDetails: null,  // Store completed results for popup retrieval
+  exportMode: 'single'  // Track export mode
+};
+
+// Cache configuration
+const CACHE_KEY = 'receiptpulse_purchase_history_cache';
+const CACHE_EXPIRATION = 24 * 60 * 60 * 1000; // 24 hours
+
+/**
+ * Load cached data from storage
+ */
+async function loadCache() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([CACHE_KEY], (result) => {
+      if (result[CACHE_KEY]) {
+        const cached = result[CACHE_KEY];
+        // Check expiration
+        if (Date.now() - cached.timestamp > CACHE_EXPIRATION) {
+          console.log('Cache expired, clearing...');
+          chrome.storage.local.remove(CACHE_KEY);
+          resolve({ orders: [], lastPage: 0 });
+        } else {
+          console.log(`Loaded ${cached.orders.length} orders from cache`);
+          resolve(cached);
+        }
+      } else {
+        resolve({ orders: [], lastPage: 0 });
+      }
+    });
+  });
+}
+
+/**
+ * Save data to cache
+ */
+async function saveCache(orders, lastPage) {
+  const cacheData = {
+    orders: orders,
+    lastPage: lastPage,
+    timestamp: Date.now()
+  };
+
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [CACHE_KEY]: cacheData }, () => {
+      console.log(`Saved ${orders.length} orders to cache`);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Clear all cached data
+ */
+async function clearCache() {
+  return new Promise((resolve) => {
+    chrome.storage.local.remove(CACHE_KEY, () => {
+      console.log('Cache cleared');
+      resolve();
+    });
+  });
+}
+
+/**
+ * Message handler for communication with popup and content scripts
+ */
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  console.log('Background received message:', request.action);
+
+  switch (request.action) {
+    case 'startCollection':
+      // Wrap async function to properly handle the response
+      (async () => {
+        await handleStartCollection(request, sendResponse);
+      })();
+      return true; // Async response
+
+    case 'stopCollection':
+      handleStopCollection(sendResponse);
+      return true;
+
+    case 'getProgress':
+      // Wrap async function to properly handle the response
+      (async () => {
+        await handleGetProgress(sendResponse);
+      })();
+      return true;
+
+    case 'clearCache':
+      // Wrap async function to properly handle the response
+      (async () => {
+        await handleClearCache(sendResponse);
+      })();
+      return true;
+
+    case 'getOrderDetails':
+      // Wrap async function to properly handle the response
+      (async () => {
+        await handleGetOrderDetails(request.orderIds, request.exportMode, sendResponse);
+      })();
+      return true;  // Keep message channel open for async response
+
+    case 'getExportProgress':
+      sendResponse({
+        isExporting: exportState.isExporting,
+        current: exportState.current,
+        total: exportState.total,
+        completedOrderDetails: exportState.completedOrderDetails,
+        exportMode: exportState.exportMode
+      });
+      return true;
+
+    case 'clearExportResults':
+      exportState.completedOrderDetails = null;
+      // Clear the badge
+      chrome.action.setBadgeText({ text: '' });
+      sendResponse({ status: 'cleared' });
+      return true;
+
+    case 'cancelExport':
+      handleCancelExport(sendResponse);
+      return true;
+
+    case 'pageCollected':
+      handlePageCollected(request, sendResponse);
+      return true;
+
+    // Store receipt exports (Tom Thumb / Albertsons, Kroger), see the bottom of this file
+    case 'storeList':
+      storeList(request.store, request.tabId, request.refresh).then(sendResponse, e => sendResponse({ error: e.message }));
+      return true;
+
+    case 'storeExportStart':
+      startStoreExport(request.store, request.tabId, request.keys);
+      sendResponse({ ok: true });
+      return false;
+
+    case 'krogerCaptured':
+      saveKrogerCaptures(request.keys, request.details).then(() => sendResponse({ ok: true }));
+      return true;
+
+    case 'storeMarkExported':
+      markExported(request.store, request.keys).then(() => sendResponse({ ok: true }));
+      return true;
+
+    case 'storeExportStatus':
+      sendResponse(storeExports[request.store] || null);
+      return false;
+
+    case 'storeExportCancel':
+      if (storeExports[request.store]) storeExports[request.store].cancelled = true;
+      sendResponse({ ok: true });
+      return false;
+
+    default:
+      sendResponse({ error: 'Unknown action' });
+      return false;
+  }
+});
+
+/**
+ * Start collecting orders from the order history page
+ */
+async function handleStartCollection(request, sendResponse) {
+  if (collectionState.isCollecting) {
+    sendResponse({ status: 'already_running' });
+    return;
+  }
+
+  // Load existing cache
+  const cached = await loadCache();
+
+  collectionState = {
+    isCollecting: true,
+    currentPage: 1,
+    pageLimit: request.pageLimit || 0,
+    orders: cached.orders || [],
+    tabId: null,
+    retryCount: 0,
+    maxRetries: 3
+  };
+
+  console.log(`Starting collection with ${collectionState.orders.length} cached orders`);
+
+  // Create a new tab for collection
+  chrome.tabs.create({
+    url: 'https://www.walmart.com/orders',
+    active: false
+  }, (tab) => {
+    collectionState.tabId = tab.id;
+
+    // Wait for page load
+    chrome.tabs.onUpdated.addListener(function listener(tabId, info) {
+      if (tabId === collectionState.tabId && info.status === 'complete') {
+        chrome.tabs.onUpdated.removeListener(listener);
+
+        // Inject content script and start collection
+        setTimeout(() => {
+          collectCurrentPage();
+        }, 2000); // Wait for dynamic content
+      }
+    });
+  });
+
+  sendResponse({ status: 'started', cachedOrders: collectionState.orders.length });
+}
+
+/**
+ * Collect orders from the current page
+ */
+async function collectCurrentPage() {
+  if (!collectionState.isCollecting || !collectionState.tabId) {
+    finishCollection();
+    return;
+  }
+
+  // Check page limit
+  if (collectionState.pageLimit > 0 && collectionState.currentPage > collectionState.pageLimit) {
+    console.log(`Reached page limit (${collectionState.pageLimit})`);
+    finishCollection();
+    return;
+  }
+
+  console.log(`Collecting page ${collectionState.currentPage}...`);
+
+  try {
+    // Send message to content script to collect orders
+    chrome.tabs.sendMessage(collectionState.tabId, {
+      action: 'collectOrders'
+    }, async (response) => {
+      // Check if collection was stopped while waiting for response
+      if (!collectionState.isCollecting) {
+        console.log('Collection was stopped, ignoring response');
+        return;
+      }
+
+      if (chrome.runtime.lastError) {
+        console.error('Error collecting orders:', chrome.runtime.lastError);
+        handleRetry();
+        return;
+      }
+
+      if (response && response.orders) {
+        // Merge new orders with existing (avoid duplicates)
+        const existingIds = new Set(collectionState.orders.map(o => o.orderId));
+        const newOrders = response.orders.filter(o => !existingIds.has(o.orderId));
+        collectionState.orders.push(...newOrders);
+
+        console.log(`Found ${response.orders.length} orders on page ${collectionState.currentPage}, ${newOrders.length} new`);
+
+        // Save progress to cache
+        await saveCache(collectionState.orders, collectionState.currentPage);
+
+        // Check if there's a next page
+        if (response.hasNextPage &&
+            (collectionState.pageLimit === 0 || collectionState.currentPage < collectionState.pageLimit)) {
+          collectionState.currentPage++;
+          collectionState.retryCount = 0;
+
+          // Click next and wait for page load
+          chrome.tabs.sendMessage(collectionState.tabId, {
+            action: 'goToNextPage'
+          }, (navResponse) => {
+            // Check if collection was stopped
+            if (!collectionState.isCollecting) {
+              console.log('Collection was stopped, ignoring navigation response');
+              return;
+            }
+
+            if (navResponse && navResponse.success) {
+              // Wait for page to load
+              setTimeout(() => {
+                collectCurrentPage();
+              }, 3000);
+            } else {
+              console.log('Failed to navigate to next page');
+              finishCollection();
+            }
+          });
+        } else {
+          console.log('No more pages to collect');
+          finishCollection();
+        }
+      } else {
+        handleRetry();
+      }
+    });
+  } catch (error) {
+    console.error('Collection error:', error);
+    handleRetry();
+  }
+}
+
+/**
+ * Handle retry logic for failed collections
+ */
+function handleRetry() {
+  // Don't retry if collection was stopped
+  if (!collectionState.isCollecting) {
+    console.log('Collection stopped, not retrying');
+    return;
+  }
+
+  if (collectionState.retryCount < collectionState.maxRetries) {
+    collectionState.retryCount++;
+    console.log(`Retrying collection (attempt ${collectionState.retryCount}/${collectionState.maxRetries})...`);
+    setTimeout(() => collectCurrentPage(), 2000);
+  } else {
+    console.log('Max retries reached, finishing collection');
+    finishCollection();
+  }
+}
+
+/**
+ * Finish the collection process
+ */
+async function finishCollection() {
+  collectionState.isCollecting = false;
+
+  // Save final cache
+  await saveCache(collectionState.orders, collectionState.currentPage);
+
+  // Close the collection tab
+  if (collectionState.tabId) {
+    try {
+      chrome.tabs.remove(collectionState.tabId);
+    } catch (e) {
+      console.log('Tab already closed');
+    }
+    collectionState.tabId = null;
+  }
+
+  console.log(`Collection finished. Total orders: ${collectionState.orders.length}`);
+}
+
+/**
+ * Stop collection process
+ */
+function handleStopCollection(sendResponse) {
+  collectionState.isCollecting = false;
+
+  if (collectionState.tabId) {
+    try {
+      chrome.tabs.remove(collectionState.tabId);
+    } catch (e) {
+      // Tab may already be closed
+    }
+    collectionState.tabId = null;
+  }
+
+  saveCache(collectionState.orders, collectionState.currentPage).then(() => {
+    sendResponse({
+      status: 'stopped',
+      ordersCollected: collectionState.orders.length
+    });
+  });
+}
+
+/**
+ * Get current progress and cached orders
+ */
+async function handleGetProgress(sendResponse) {
+  const cached = await loadCache();
+
+  sendResponse({
+    isCollecting: collectionState.isCollecting,
+    currentPage: collectionState.currentPage,
+    pageLimit: collectionState.pageLimit,
+    orders: cached.orders || collectionState.orders,
+    cacheTimestamp: cached.timestamp || null
+  });
+}
+
+/**
+ * Clear all cached data
+ */
+async function handleClearCache(sendResponse) {
+  await clearCache();
+  collectionState.orders = [];
+  sendResponse({ status: 'cleared' });
+}
+
+/**
+ * Cancel the current export operation
+ */
+function handleCancelExport(sendResponse) {
+  console.log('Cancelling export...');
+  exportState.cancelled = true;
+
+  // Close the export tab if it exists
+  if (exportState.tabId) {
+    try {
+      chrome.tabs.remove(exportState.tabId);
+    } catch (e) {
+      // Tab may already be closed
+    }
+    exportState.tabId = null;
+  }
+
+  exportState.isExporting = false;
+  sendResponse({ status: 'cancelled' });
+}
+
+/**
+ * Get detailed order information for selected orders
+ * Opens each order page and scrapes full details
+ */
+async function handleGetOrderDetails(orderIds, exportMode, sendResponse) {
+  console.log(`Getting details for ${orderIds.length} orders...`);
+
+  // Initialize export state
+  exportState = {
+    isExporting: true,
+    current: 0,
+    total: orderIds.length,
+    cancelled: false,
+    tabId: null,
+    completedOrderDetails: null,
+    exportMode: exportMode || 'single'
+  };
+
+  const orderDetails = [];
+  let detailTab = null;
+
+  for (let i = 0; i < orderIds.length; i++) {
+    // Check if cancelled
+    if (exportState.cancelled) {
+      console.log('Export cancelled by user');
+      break;
+    }
+
+    const orderId = orderIds[i];
+
+    // Update progress
+    exportState.current = i + 1;
+
+    try {
+      // Determine URL based on order ID format (long IDs are in-store)
+      const isInStore = orderId.length >= 20;
+      const url = `https://www.walmart.com/orders/${orderId}${isInStore ? '?storePurchase=true' : ''}`;
+
+      // Create or reuse tab
+      if (!detailTab) {
+        detailTab = await new Promise((resolve) => {
+          chrome.tabs.create({ url, active: false }, resolve);
+        });
+        exportState.tabId = detailTab.id;
+      } else {
+        await new Promise((resolve) => {
+          chrome.tabs.update(detailTab.id, { url }, resolve);
+        });
+      }
+
+      // Check if cancelled during tab creation
+      if (exportState.cancelled) break;
+
+      // Wait for page load
+      await new Promise((resolve) => {
+        const listener = (tabId, info) => {
+          if (tabId === detailTab.id && info.status === 'complete') {
+            chrome.tabs.onUpdated.removeListener(listener);
+            setTimeout(resolve, 2000); // Extra wait for dynamic content
+          }
+        };
+        chrome.tabs.onUpdated.addListener(listener);
+      });
+
+      // Check if cancelled during page load
+      if (exportState.cancelled) break;
+
+      // Get order details from content script
+      const details = await new Promise((resolve) => {
+        chrome.tabs.sendMessage(detailTab.id, {
+          action: 'getOrderDetails'
+        }, (response) => {
+          if (chrome.runtime.lastError) {
+            console.error(`Error getting details for ${orderId}:`, chrome.runtime.lastError);
+            resolve(null);
+          } else {
+            resolve(response);
+          }
+        });
+      });
+
+      if (details) {
+        orderDetails.push(details);
+      }
+
+      // Brief delay between orders
+      await new Promise(r => setTimeout(r, 500));
+
+    } catch (error) {
+      console.error(`Error processing order ${orderId}:`, error);
+    }
+  }
+
+  // Close the detail tab
+  if (detailTab) {
+    try {
+      chrome.tabs.remove(detailTab.id);
+    } catch (e) {
+      // Tab may already be closed
+    }
+  }
+
+  // Store completed results for popup retrieval (in case popup was closed)
+  exportState.completedOrderDetails = orderDetails;
+  exportState.isExporting = false;
+  exportState.tabId = null;
+
+  // Show badge to indicate export is ready for download
+  if (orderDetails.length > 0 && !exportState.cancelled) {
+    chrome.action.setBadgeText({ text: '!' });
+    chrome.action.setBadgeBackgroundColor({ color: '#2e7d32' });
+  }
+
+  sendResponse({ orderDetails, cancelled: exportState.cancelled });
+}
+
+/**
+ * Handle page collection results from content script
+ */
+function handlePageCollected(request, sendResponse) {
+  // This is called when content script auto-detects it's on the orders page
+  // Currently not used but available for future enhancements
+  sendResponse({ received: true });
+}
+
+/* ---------- Store receipt exports (Tom Thumb / Albertsons, Kroger) ----------
+ * Each site has a JSON API that works with the signed-in tab's cookies, so requests run inside
+ * that tab via chrome.scripting. This worker drives the export, builds the Excel file, downloads
+ * it, and shows a notification, so the user can switch tabs or close the popup while it runs.
+ * How each site works: docs/stores/albertsons.md and docs/stores/kroger.md.
+ */
+importScripts('exceljs.bare.min.js', 'excel_export.js');
+
+const STORES = {
+  walmart: { label: 'Walmart', file: 'ReceiptPulse_Walmart_Receipts.xlsx' },
+  tomthumb: { label: 'Tom Thumb & Albertsons', file: 'ReceiptPulse_TomThumb_Receipts.xlsx' },
+  kroger: { label: 'Kroger', file: 'ReceiptPulse_Kroger_Receipts.xlsx' },
+};
+// One job per store, so different stores can export at the same time (each in its own tab)
+const storeExports = {};
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/* Receipt list for the popup's checkboxes. Listing is cheap (Kroger: 2 requests, Albertsons: 1)
+ * and Kroger's blocks hit the per-receipt endpoint, not the list. Cached 10 minutes so reopening
+ * the popup doesn't re-fetch. Each entry: {key, date, total, kind, exported}. */
+// Listing runs as a background job per store, so a slow list (Walmart's first read) survives the
+// popup closing. The popup polls: {loading, progress} until {receipts} or {error}.
+const listJobs = {};
+async function storeList(store, tabId, refresh) {
+  const j = listJobs[store];
+  if (j && j.running) return { loading: true, progress: j.progress };
+  if (j && j.error) { delete listJobs[store]; return { error: j.error }; }
+  if (j && !refresh && Date.now() - j.at < 10 * 60 * 1000) return { receipts: await withExported(store, j.receipts) };
+  const job = listJobs[store] = { running: true, progress: 'Loading receipts...' };
+  (async () => {
+    try { job.receipts = await fetchStoreList(store, tabId, job); } catch (e) { job.error = e.message; }
+    job.at = Date.now();
+    job.running = false;
+  })();
+  return { loading: true, progress: job.progress };
+}
+
+async function fetchStoreList(store, tabId, job) {
+  if (store === 'walmart') return listWalmart(job);
+  if (store === 'kroger') {
+    const receipts = [];
+    for (let page = 1; page < 50; page++) {
+      const r = await runInTab(tabId, krogerFetch, ['list', page], 'MAIN');
+      if (r.status === 401 || r.status === 403) throw new Error('Not signed in. Sign in to Kroger, then try again.');
+      if (r.status !== 200) throw new Error(`purchase list request failed (${r.status || 'network error'})`);
+      receipts.push(...r.data.data.map(x => ({ key: x.receiptKey, at: x.createdDateTime?.value,
+        total: parseFloat(String(x.total).replace(/[^0-9.-]/g, '')), kind: x.purchaseType === 'FUEL' ? 'Fuel' : 'In-store' })));
+      if (r.data.isLastPage || !r.data.data.length) break;
+      await sleep(1200);
+    }
+    receipts.forEach(x => { x.date = new Date(x.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); });
+    return receipts;
+  }
+  const r = await runInTab(tabId, fetchAlbertsonsReceipts, [null]);
+  if (!r || r.error) throw new Error(r ? r.error : 'no response from the page');
+  return r.list;
+}
+
+// Receipts already exported, per store, so later visits only pre-select new ones
+async function getExported(store) {
+  const k = `rp_exported_${store}`;
+  return new Set((await chrome.storage.local.get(k))[k] || []);
+}
+async function markExported(store, keys) {
+  const set = await getExported(store);
+  keys.forEach(k => set.add(k));
+  await chrome.storage.local.set({ [`rp_exported_${store}`]: [...set] });
+}
+async function withExported(store, receipts) {
+  const set = await getExported(store);
+  return receipts.map(x => ({ ...x, exported: set.has(x.key) }));
+}
+
+async function startStoreExport(store, tabId, keys) {
+  const cfg = STORES[store];
+  if (!cfg || !keys?.length || storeExports[store]?.running) return;
+  const job = storeExports[store] = { running: true, progress: 'Starting export...', result: '', cancelled: false, loadedKeys: [] };
+  try {
+    const { receipts, listed } = store === 'kroger' ? await collectKroger(tabId, job, keys)
+      : store === 'walmart' ? await collectWalmart(job, keys) : await collectAlbertsons(tabId, job, keys);
+    if (job.cancelled) throw new Error('cancelled');
+    job.progress = `Building Excel file (${receipts.length} receipts)...`;
+    const orders = (store === 'tomthumb' ? receipts.map(tomThumbToOrder) : receipts)   // Kroger and Walmart come back as orders already
+      .sort((a, b) => new Date(b.orderDate) - new Date(a.orderDate));
+    const buffer = await buildCombinedWorkbook(orders);
+    await chrome.downloads.download({ url: xlsxDataUrl(buffer), filename: cfg.file });
+    await markExported(store, job.loadedKeys);
+    const items = orders.reduce((n, o) => n + o.items.length, 0);
+    job.result = `Done: ${orders.length} receipts, ${items} items. Saved ${cfg.file} to Downloads.` +
+      (listed > orders.length ? ` ${listed - orders.length} could not be loaded.` : '') +
+      (job.note ? ' ' + job.note : '');
+    notify(job.note ? `${cfg.label} export incomplete` : `${cfg.label} receipts exported`, job.result);
+  } catch (e) {
+    job.result = job.cancelled ? 'Export cancelled.' : 'Export failed: ' + e.message;
+    if (!job.cancelled) notify(`${cfg.label} export failed`, e.message);
+  }
+  job.running = false;
+}
+
+function notify(title, message) {
+  chrome.notifications.create({ type: 'basic', iconUrl: 'images/icon128.png', title, message });
+}
+
+// Service workers have no URL.createObjectURL, so download from a data: URL
+function xlsxDataUrl(buffer) {
+  const u8 = new Uint8Array(buffer);
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + btoa(s);
+}
+
+// Run func in the store tab. A closed tab or a tab that left the site surfaces as a clear error.
+async function runInTab(tabId, func, args = [], world = 'ISOLATED') {
+  let res;
+  try {
+    [{ result: res }] = await chrome.scripting.executeScript({ target: { tabId }, world, func, args });
+  } catch (e) {
+    throw new Error('The store tab was closed or left the site. Keep it open until the export finishes.');
+  }
+  if (res && res.status === -1) throw new Error('The store tab left the site. Keep it open until the export finishes.');
+  return res;
+}
+
+/* Tom Thumb / Albertsons: one call in the page fetches the selected receipts (about 10 s for 70).
+ * The session token is used only for these requests, never stored. */
+async function collectAlbertsons(tabId, job, keys) {
+  job.progress = `Fetching ${keys.length} receipts...`;
+  const result = await runInTab(tabId, fetchAlbertsonsReceipts, [keys]);
+  if (!result || result.error) throw new Error(result ? result.error : 'no response from the page');
+  job.loadedKeys = result.loadedIds;
+  return result;
+}
+
+// Runs in the page. ids null: return the receipt list. ids given: fetch those receipts.
+async function fetchAlbertsonsReceipts(ids) {
+  const banner = location.hostname.replace(/^www\./, '').split('.')[0];
+  try {
+    const user = await (await fetch(`/bin/safeway/unified/userinfo?banner=${banner}&rand=${Math.random()}`)).json();
+    const cookies = Object.fromEntries(document.cookie.split('; ').map(c => { const i = c.indexOf('='); return [c.slice(0, i), c.slice(i + 1)]; }));
+    const clubcard = cookies.SWY_SHARED_SESSION_INFO && JSON.parse(decodeURIComponent(cookies.SWY_SHARED_SESSION_INFO)).info.COMMON.clubCard;
+    if (!user.SWY_SHOP_TOKEN || !clubcard) return { error: `Not signed in. Sign in to ${banner === 'albertsons' ? 'Albertsons' : 'Tom Thumb'}, then try again.` };
+    // The site sometimes answers 400 once and then succeeds (seen 2026-12-06), so retry each request
+    const post = async params => {
+      let status;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt) await new Promise(r => setTimeout(r, 1500));
+        const r = await fetch('/order-account/api/instore', { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' },
+          body: JSON.stringify({ params: { clubcard, ...params }, token: user.SWY_SHOP_TOKEN, banner }) });
+        if (r.ok) return r.json();
+        status = r.status;
+      }
+      throw new Error(`receipts request failed (${status})`);
+    };
+    if (!ids) {
+      const list = (await post({ 'client-section': 'purchase' })).receipts || [];
+      return { list: list.map(r => ({ key: r._id, date: r.dateString, total: parseFloat(r.finalTotal),
+        kind: r.source === 'FUEL' ? 'Fuel' : 'In-store', store: r.storeName })) };
+    }
+    const receipts = [], loadedIds = []; let next = 0;
+    // A receipt that still fails after retries is skipped; the result reports it as "could not be loaded"
+    const worker = async () => { while (next < ids.length) { const id = ids[next++]; try { const d = (await post({ id })).receipts?.[0]; if (d) { receipts.push(d); loadedIds.push(id); } } catch (e) { /* skipped */ } } };
+    await Promise.all([worker(), worker(), worker()]);
+    return { receipts, loadedIds, listed: ids.length };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+function tomThumbToOrder(d) {
+  return {
+    orderId: d.transactionId || d.barCode,
+    orderDate: d.dateString,             // "Dec 6, 2026"
+    orderTotal: d.finalTotal,            // what was charged; matches the bank transaction
+    storeLocation: { storeName: `${d.storeName} #${d.storeId}`, city: d.address?.city || '', state: d.address?.state || '' },
+    items: d.items.map(x => {
+      const q = Number(x.quantity);
+      // Weighed items sometimes carry the weight in quantity; fuel carries gallons
+      const weight = x.isFuel ? `${q} gal` : (x.weightItem && !Number.isInteger(q) ? `${q} lb` : '');
+      const name = x.name && x.name !== 'Item name not found' ? x.name : `Item name not found (UPC ${x.id})`;
+      return { productName: name, quantity: q, price: `$${x.reducedPriceTotal}`, weight };
+    }),
+  };
+}
+
+/* Kroger: the extension never requests receipt details itself. It opens each selected receipt
+ * page in the Kroger tab and records the response Kroger's own page loads (kroger_capture.js),
+ * pausing between receipts. See docs/stores/kroger.md. */
+async function collectKroger(tabId, job, list) {   // list: selected receiptKeys
+  // Kroger's bot protection cuts off receipt requests its own page code didn't make, so the
+  // extension never requests details itself. It opens each receipt page in the Kroger tab, Kroger's
+  // page loads the receipt, and kroger_capture.js records the response (see saveKrogerCaptures).
+  // Receipts already recorded (opened earlier by the user or a previous export) are not reopened.
+  const saved = await getKrogerCaptures();
+  const todo = list.filter(k => !saved[k]);
+  let failedInARow = 0;
+  for (let i = 0; i < todo.length; i++) {
+    if (job.cancelled) throw new Error('cancelled');
+    job.progress = `Opening receipt ${i + 1} of ${todo.length} in the Kroger tab...`;
+    const [div, store, date, term, txn] = todo[i].split('~');
+    const captured = waitForCapture(todo[i], 25000, job);
+    try {
+      await chrome.tabs.update(tabId, { url: `https://www.kroger.com/mypurchases/detail/${date}_${div}_${store}_${term}_${txn}` });
+    } catch (e) {
+      throw new Error('The Kroger tab was closed. Keep it open until the export finishes.');
+    }
+    const ok = await captured;
+    failedInARow = ok ? 0 : failedInARow + 1;
+    if (failedInARow >= 2) {
+      job.note = 'Kroger stopped loading receipts, so this file is partial. Open one receipt on kroger.com to check it still loads, then export the rest.';
+      break;
+    }
+    await sleep(2500);   // about the pace of opening receipts by hand
+  }
+  if (todo.length) chrome.tabs.update(tabId, { url: 'https://www.kroger.com/mypurchases' }).catch(() => {});
+  const all = await getKrogerCaptures();
+  const receipts = [];
+  for (const k of list) if (all[k]) { receipts.push(all[k]); job.loadedKeys.push(k); }
+  return { receipts, listed: list.length };
+}
+
+// Receipts recorded from Kroger's page, saved as orders (no payment details) keyed by receiptKey
+async function getKrogerCaptures() {
+  return (await chrome.storage.local.get('rp_captured_kroger')).rp_captured_kroger || {};
+}
+
+const captureWaiters = {};
+async function saveKrogerCaptures(purchaseKeys, details) {
+  if (purchaseKeys.length !== details.length) return;   // can't tell which receipt is which
+  const saved = await getKrogerCaptures();
+  const keys = [];
+  purchaseKeys.forEach((pk, i) => {
+    // purchaseKey "2026-01-15_000_00123_1_000001" -> receiptKey "000~00123~2026-01-15~1~000001"
+    const [date, div, store, term, txn] = String(pk).split('_');
+    const key = `${div}~${store}~${date}~${term}~${txn}`;
+    try { saved[key] = krogerToOrder(details[i]); keys.push(key); } catch (e) { /* unexpected shape; skip */ }
+  });
+  await chrome.storage.local.set({ rp_captured_kroger: saved });
+  keys.forEach(k => { if (captureWaiters[k]) captureWaiters[k](true); });
+}
+
+// Resolves true when the receipt is recorded, false after timeoutMs. Keeps the worker alive meanwhile.
+function waitForCapture(key, timeoutMs, job) {
+  return new Promise(resolve => {
+    const done = ok => { delete captureWaiters[key]; clearInterval(alive); clearTimeout(timer); resolve(ok); };
+    captureWaiters[key] = done;
+    const timer = setTimeout(() => done(false), timeoutMs);
+    const alive = setInterval(() => { if (job.cancelled) done(false); chrome.runtime.getPlatformInfo(); }, 5000);
+  });
+}
+
+// Chrome stops an idle service worker after ~30 s; an extension API call every 20 s keeps it alive.
+async function keepAliveSleep(ms, job) {
+  for (let left = ms; left > 0 && !job.cancelled; left -= 20000) {
+    await sleep(Math.min(left, 20000));
+    await chrome.runtime.getPlatformInfo();
+  }
+}
+
+// Runs in the Kroger tab (MAIN world). Fetches one page of the receipt list (dates and totals only;
+// Kroger allows this request, unlike receipt details). Returns {status, data}; -1 = not on kroger.com.
+async function krogerFetch(kind, arg) {
+  if (location.hostname !== 'www.kroger.com') return { status: -1 };
+  try {
+    const r = await fetch(`/atlas/v1/post-order/v1/purchase-history-search?pageNo=${arg}&pageSize=50`,
+      { headers: { accept: 'application/json', 'X-Kroger-Channel': 'WEB' } });
+    if (!r.ok) return { status: r.status };
+    const j = await r.json();
+    return { status: 200, data: j.data.postOrderSearch };
+  } catch (e) {
+    return { status: 0 };
+  }
+}
+
+function krogerToOrder(d) {
+  const usd = s => (s == null ? null : parseFloat(String(s).replace(/[^0-9.-]/g, '')));
+  const when = new Date(d.receiptCreateDateTime.value);   // UTC; show the local date like the receipt
+  return {
+    orderId: d.purchaseId.receiptId,
+    orderDate: when.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+    orderTotal: usd(d.costSummary.total),   // what was charged; matches the bank transaction
+    storeLocation: { storeName: `Kroger ${d.storeInfo?.vanityName || ''}`.trim(),
+                     city: d.storeInfo?.address?.cityTown || '', state: d.storeInfo?.address?.stateProvince || '' },
+    items: (d.items || []).map(i => {
+      const p = i.purchasedData, q = Number(p.quantityInfo.received);
+      const size = p.displayInfo?.customerFacingSize || '';
+      const m = size.match(/^([\d.]+)\s*(lb|oz)\b/i);
+      // Weighed items: received is the weight in lb. Fuel: received is gallons. Packaged: size x count.
+      const weight = p.itemType === 'FUEL' ? `${q} gal` : p.isWeighted ? `${q} lb`
+        : m ? `${+(parseFloat(m[1]) * q).toFixed(3)} ${m[2].toLowerCase()}` : '';
+      const name = p.displayInfo?.description ? `${p.displayInfo.description}${size && !p.isWeighted && p.itemType !== 'FUEL' ? ', ' + size : ''}`
+        : `Item name not found (UPC ${p.upc})`;
+      return { productName: name, quantity: q, price: `$${usd(p.pricingInfo.totalPricePaid).toFixed(2)}`, weight };
+    }),
+  };
+}
+
+/* ---------- Walmart ----------
+ * No list API is used: content.js reads walmart.com/orders pages (extractOrdersFromList) and each
+ * order's page (extractOrderDetails), in a background tab so the user's tab is left alone.
+ * The order list is remembered (rp_walmart_orders). After the first full read, listing stops at
+ * the first page that has an order already known, so a routine visit reads one page.
+ */
+async function listWalmart(job) {
+  const saved = await chrome.storage.local.get(['rp_walmart_orders', 'rp_walmart_list_complete']);
+  const known = saved.rp_walmart_orders || [];
+  const complete = !!saved.rp_walmart_list_complete;
+  const knownIds = new Set(known.map(o => o.key));
+  const tab = await chrome.tabs.create({ url: 'https://www.walmart.com/orders', active: false });
+  const fresh = [];
+  let reachedEnd = false;
+  try {
+    await waitForTabComplete(tab.id, 30000);
+    await sleep(2000);
+    for (let page = 1; page < 200; page++) {
+      job.progress = complete ? 'Checking for new Walmart orders...'
+        : `Reading your Walmart order list, page ${page} (first time only; you can close this popup)...`;
+      let res = null;
+      for (let attempt = 0; attempt < 3 && !(res && res.orders); attempt++) {
+        if (attempt) await sleep(2000);
+        res = await chrome.tabs.sendMessage(tab.id, { action: 'collectOrders' }).catch(() => null);
+      }
+      if (!res || !res.orders) {
+        if (page === 1) throw new Error('Could not read walmart.com/orders. Sign in to Walmart, then try again.');
+        break;
+      }
+      const newOnes = res.orders.filter(o => !knownIds.has(o.orderId));
+      newOnes.forEach(o => knownIds.add(o.orderId));
+      fresh.push(...newOnes.map(walmartListEntry));
+      if (complete && newOnes.length < res.orders.length) break;   // reached orders we already have
+      if (!res.hasNextPage) { reachedEnd = true; break; }
+      const nav = await chrome.tabs.sendMessage(tab.id, { action: 'goToNextPage' }).catch(() => null);
+      if (!nav || !nav.success) break;
+      await sleep(3000);
+    }
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+  const all = [...fresh, ...known];
+  await chrome.storage.local.set({ rp_walmart_orders: all, rp_walmart_list_complete: complete || reachedEnd });
+  return all;
+}
+
+function walmartListEntry(o) {
+  const m = (o.orderDate || '').match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}/i);
+  return { key: o.orderId, date: m ? m[0] : (o.orderDate || 'Order'), kind: o.isInStore ? 'In-store' : (o.orderType || 'Online') };
+}
+
+async function collectWalmart(job, keys) {
+  const listed = Object.fromEntries(((await chrome.storage.local.get('rp_walmart_orders')).rp_walmart_orders || []).map(o => [o.key, o]));
+  const receipts = [];
+  const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
+  try {
+    for (let i = 0; i < keys.length; i++) {
+      if (job.cancelled) throw new Error('cancelled');
+      job.progress = `Reading order ${i + 1} of ${keys.length} in a background tab...`;
+      const id = keys[i];
+      try {
+        await chrome.tabs.update(tab.id, { url: `https://www.walmart.com/orders/${id}${id.length >= 20 ? '?storePurchase=true' : ''}` });
+      } catch (e) {
+        throw new Error('The Walmart background tab was closed. Start the export again.');
+      }
+      await waitForTabComplete(tab.id, 30000);
+      await sleep(2000);   // order details render after load
+      const details = await chrome.tabs.sendMessage(tab.id, { action: 'getOrderDetails' }).catch(() => null);
+      if (details && details.items && details.items.length) {
+        if (!details.orderDate && listed[id]) details.orderDate = listed[id].date;   // detail page sometimes has no date
+        receipts.push(details);
+        job.loadedKeys.push(id);
+      }
+      await sleep(500);
+    }
+  } finally {
+    chrome.tabs.remove(tab.id).catch(() => {});
+  }
+  return { receipts, listed: keys.length };
+}
+
+// Resolves when the tab finishes loading (or after timeoutMs).
+function waitForTabComplete(tabId, timeoutMs) {
+  return new Promise(resolve => {
+    const done = () => { chrome.tabs.onUpdated.removeListener(listener); clearTimeout(timer); resolve(); };
+    const listener = (id, info) => { if (id === tabId && info.status === 'complete') done(); };
+    const timer = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then(t => { if (t.status === 'complete' && t.url !== 'about:blank') done(); }).catch(done);
+  });
+}

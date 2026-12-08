@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>ReceiptPulse</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <img src="images/logo-header.png" alt="ReceiptPulse" class="header-logo">
+      <button id="howItWorksBtn" class="help-btn" title="How this works">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"></circle>
+          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <span>How this works</span>
+      </button>
+    </header>
+
+    <main id="mainContent">
+      <h1 id="storeTitle" class="store-title hidden"></h1>
+      <!-- Status message for non-Walmart pages -->
+      <div id="notOnWalmart" class="card hidden">
+        <div class="error-state">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <p>Sign in and open one of these pages to use this extension:</p>
+          <ul class="store-links">
+            <li><strong>Walmart:</strong> <a href="https://www.walmart.com/orders" target="_blank" class="link">walmart.com/orders</a></li>
+            <li><strong>Tom Thumb &amp; Albertsons:</strong> <a href="https://www.tomthumb.com/order-account/orders" target="_blank" class="link">tomthumb.com orders</a> or <a href="https://www.albertsons.com/order-account/orders" target="_blank" class="link">albertsons.com orders</a> (one shared account, either site gives the same receipts)</li>
+            <li><strong>Kroger:</strong> <a href="https://www.kroger.com/mypurchases" target="_blank" class="link">kroger.com purchase history</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Tom Thumb and Kroger: receipts come from each site's own JSON API. Text is set per store in popup.js -->
+      <div id="tomThumbPanel" class="card hidden">
+        <div id="ttIdle">
+          <p id="ttIntro">Tom Thumb and Albertsons share one account, so this exports your in-store and fuel receipts from both stores (about the last year) to Excel. Either site gives the same file.</p>
+          <div class="order-header">
+            <h2 id="ttCount">Receipts</h2>
+            <div class="select-links">
+              <a href="#" id="ttSelectNew" class="link">Select new</a> ·
+              <a href="#" id="ttSelectAll" class="link">All</a> ·
+              <a href="#" id="ttSelectNone" class="link">None</a>
+            </div>
+          </div>
+          <div id="ttList" class="order-list"></div>
+          <div class="button-group store-buttons">
+            <button id="ttExportBtn" class="btn btn-success" disabled>Export selected</button>
+            <button id="ttMarkBtn" class="btn btn-secondary" disabled title="Record the selected receipts as already exported, without downloading them">Mark as exported</button>
+          </div>
+          <div class="progress-area">
+            <div class="progress-text"><span id="ttStatus"></span></div>
+          </div>
+        </div>
+        <!-- Same layout as the Walmart export progress card -->
+        <div id="ttRunning" class="hidden">
+          <div class="export-info-box">
+            <p>This could take a while depending on how many receipts there are. You can click away or switch tabs, but keep the store tab open. When the job is finished the Excel file downloads by itself and a notification appears.</p>
+          </div>
+          <div class="progress-text">
+            <span class="spinner"></span>
+            <span id="ttProgressText">Starting export...</span>
+          </div>
+          <button id="ttCancelBtn" class="btn btn-danger" style="margin-top: 12px; width: 100%;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+            Cancel Export
+          </button>
+        </div>
+      </div>
+
+      <!-- Collection controls -->
+      <div id="collectionPanel" class="card hidden">
+        <div class="input-group">
+          <label for="pageLimit">Pages to collect (0 = all)</label>
+          <input type="number" id="pageLimit" min="0" value="0">
+        </div>
+
+        <div class="button-group">
+          <button id="startBtn" class="btn btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            Start Collection
+          </button>
+          <button id="stopBtn" class="btn btn-danger hidden">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="6" y="6" width="12" height="12"></rect>
+            </svg>
+            Stop
+          </button>
+          <button id="clearCacheBtn" class="btn btn-secondary">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M3 6h18"></path>
+              <path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"></path>
+            </svg>
+            Clear Cache
+          </button>
+        </div>
+
+        <div id="progressArea" class="progress-area hidden">
+          <div class="progress-text">
+            <span class="spinner"></span>
+            <span id="progressText">Collecting orders...</span>
+          </div>
+        </div>
+
+        <div id="cacheInfo" class="cache-info hidden">
+          <span id="cacheInfoText"></span>
+        </div>
+      </div>
+
+      <!-- Order list -->
+      <div id="orderListPanel" class="card hidden">
+        <div class="order-header">
+          <h2 id="orderCount">Orders (0)</h2>
+          <div class="select-all">
+            <input type="checkbox" id="selectAll">
+            <label for="selectAll">Select All</label>
+          </div>
+        </div>
+
+        <div id="orderList" class="order-list">
+          <!-- Orders will be dynamically inserted here -->
+        </div>
+
+        <div class="export-section">
+          <div class="input-group">
+            <label for="exportMode">Export format</label>
+            <select id="exportMode">
+              <option value="single">Single file (all orders combined)</option>
+              <option value="multiple">Multiple files (one per order)</option>
+            </select>
+          </div>
+          <button id="exportBtn" class="btn btn-success">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            Export Selected
+          </button>
+        </div>
+      </div>
+
+      <!-- Export progress -->
+      <div id="exportProgress" class="card hidden">
+        <div class="export-info-box">
+          <p>This could take a while depending on how many orders are being retrieved. You can click away and when the job is finished a notification will appear on the extension icon like this <span class="badge-icon-wrapper"><img src="images/icon16.png" class="badge-icon" alt="Extension icon"><span class="badge-dot">!</span></span> so the Excel document can be downloaded.</p>
+        </div>
+        <div class="progress-text">
+          <span class="spinner"></span>
+          <span id="exportProgressText">Exporting orders...</span>
+        </div>
+        <button id="cancelExportBtn" class="btn btn-danger" style="margin-top: 12px; width: 100%;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+          Cancel Export
+        </button>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <p>Chart your prices: open the Excel file on My receipts. It is read in your browser, never uploaded.</p>
+      <a href="https://receiptpulse.com/my-receipts/" target="_blank" class="btn btn-secondary btn-cta">Open My receipts</a>
+    </footer>
+  </div>
+
+  <!-- How It Works Modal -->
+  <div id="howItWorksModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h2>How It Works</h2>
+        <button id="closeModalBtn" class="modal-close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="step">
+          <div class="step-number">1</div>
+          <div class="step-content">
+            <h3>Open Your Store's Order History</h3>
+            <p>Sign in to the store's website and open your orders page, then click the ReceiptPulse icon. The extension detects which store you're on.</p>
+            <ul class="store-links">
+              <li><strong>Walmart:</strong> walmart.com/orders</li>
+              <li><strong>Tom Thumb &amp; Albertsons:</strong> the Orders page on either site. They share one account, so both give the same receipts.</li>
+              <li><strong>Kroger:</strong> Purchase History</li>
+            </ul>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-number">2</div>
+          <div class="step-content">
+            <h3>Choose What to Export</h3>
+            <p>The popup lists every receipt the store keeps (for Walmart, the first read of your order list takes a few minutes). Ones you haven't exported yet are already checked, so next time you only pull what's new. "Mark as exported" records receipts you already have without downloading them.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-number">3</div>
+          <div class="step-content">
+            <h3>Let It Run</h3>
+            <p>You can click away or switch tabs while it works, but keep the store tab open. When it's done, the Excel file downloads automatically and a notification appears.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-number">4</div>
+          <div class="step-content">
+            <h3>Open the Excel File</h3>
+            <p>One row per item: order date, product, quantity, price, unit price, store, and the order total.</p>
+          </div>
+        </div>
+        <div class="info-box">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <div>
+            <strong>Your Privacy</strong>
+            <p>Everything runs in your browser. The extension reads your receipts from the store's own website, using the account you are signed in to, and saves the Excel file to your computer. It sends nothing to ReceiptPulse or anyone else.</p>
+          </div>
+        </div>
+        <div class="info-box">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 17 9 11 13 15 21 7"></polyline>
+          </svg>
+          <div>
+            <strong>See Your Prices</strong>
+            <p>Open the Excel file on receiptpulse.com/my-receipts to chart any item's price over time and compare stores. The file stays in your browser. Sharing prices to the community map is a separate, optional step on that page.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="exceljs.bare.min.js"></script>
+  <script src="excel_export.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+# Build output
+dist/
+__pycache__/
+node_modules/
+
+# Owner-only notes and listing kit
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+store-listing/
+
+# Never commit real receipts
+*.xlsx
+*.har
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,265 @@
+/**
+ * ReceiptPulse - Excel export helpers shared by the popup (Walmart) and the
+ * background service worker (Tom Thumb / Kroger). No DOM use here.
+ */
+
+/**
+ * Parse a date string like "Dec 12, 2025 purchase" into MM/DD/YYYY format
+ */
+function parseOrderDate(dateStr) {
+  if (!dateStr) return '';
+
+  // Month name to number mapping
+  const months = {
+    'jan': '01', 'feb': '02', 'mar': '03', 'apr': '04',
+    'may': '05', 'jun': '06', 'jul': '07', 'aug': '08',
+    'sep': '09', 'oct': '10', 'nov': '11', 'dec': '12'
+  };
+
+  // Try to match patterns like "Dec 12, 2025" or "December 12, 2025"
+  const match = dateStr.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),?\s*(\d{4})/i);
+
+  if (match) {
+    const monthName = match[1].toLowerCase().substring(0, 3);
+    const month = months[monthName];
+    const day = match[2].padStart(2, '0');
+    const year = match[3];
+    return `${month}/${day}/${year}`;
+  }
+
+  // If no match, return original string
+  return dateStr;
+}
+
+/**
+ * Extract size/quantity information from product name
+ * Returns an object with { size: string, value: number, unit: string } or null if not found
+ */
+function extractSizeFromProductName(productName) {
+  if (!productName) return null;
+
+  // Patterns to match various size formats in product names
+  // Order matters - more specific patterns first
+
+  // Eggs pattern - look for egg count (e.g., "12 Large Eggs", "18 ct Eggs", "Eggs, 12 Count")
+  const eggMatch = productName.match(/\b(\d+)\s*(?:ct|count|pack|pk)?\s*(?:large|medium|small|extra large|xl|jumbo)?\s*eggs?\b/i) ||
+                   productName.match(/eggs?[,\s]+(\d+)\s*(?:ct|count)?\b/i) ||
+                   productName.match(/(\d+)\s*(?:ct|count)\s*eggs?\b/i);
+  if (eggMatch && productName.toLowerCase().includes('egg')) {
+    const count = parseInt(eggMatch[1], 10);
+    if (count > 0) {
+      return { size: `${count} ct`, value: count, unit: 'egg' };
+    }
+  }
+
+  // Gallon pattern (e.g., "1 gallon", "0.5 gallon")
+  const gallonMatch = productName.match(/(\d+\.?\d*)\s*gal(?:lon)?s?\b/i);
+  if (gallonMatch) {
+    const value = parseFloat(gallonMatch[1]);
+    if (value > 0) {
+      return { size: `${value} gal`, value: value, unit: 'gal' };
+    }
+  }
+
+  // Fluid ounce pattern (e.g., "96 fl oz", "64 fluid ounce")
+  const flOzMatch = productName.match(/(\d+\.?\d*)\s*(?:fl\.?\s*oz|fluid\s*(?:oz|ounces?))\b/i);
+  if (flOzMatch) {
+    const value = parseFloat(flOzMatch[1]);
+    if (value > 0) {
+      return { size: `${value} fl oz`, value: value, unit: 'fl oz' };
+    }
+  }
+
+  // Pound pattern (e.g., "13.5 lb", "2.25 lbs", "5 pound")
+  const lbMatch = productName.match(/(\d+\.?\d*)\s*(?:lb|lbs|pound)s?\b/i);
+  if (lbMatch) {
+    const value = parseFloat(lbMatch[1]);
+    if (value > 0) {
+      return { size: `${value} lb`, value: value, unit: 'lb' };
+    }
+  }
+
+  // Ounce/weight pattern (e.g., "12 oz", "7.75 ounce", "28oz")
+  const ozMatch = productName.match(/(\d+\.?\d*)\s*(?:oz|ounces?)\b/i);
+  if (ozMatch) {
+    const value = parseFloat(ozMatch[1]);
+    if (value > 0) {
+      return { size: `${value} oz`, value: value, unit: 'oz' };
+    }
+  }
+
+  // Pack/count pattern (e.g., "12pk", "12 pack", "100 count", "24ct")
+  const packMatch = productName.match(/(\d+)\s*(?:pk|pack|ct|count)\b/i);
+  if (packMatch) {
+    const value = parseInt(packMatch[1], 10);
+    if (value > 0) {
+      return { size: `${value} ct`, value: value, unit: 'ct' };
+    }
+  }
+
+  // Sheets pattern (e.g., "8 sheets", "100 sheet")
+  const sheetsMatch = productName.match(/(\d+)\s*sheets?\b/i);
+  if (sheetsMatch) {
+    const value = parseInt(sheetsMatch[1], 10);
+    if (value > 0) {
+      return { size: `${value} sheets`, value: value, unit: 'sheet' };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Calculate unit price based on price, quantity, weight, and product name
+ * Returns an object with { value: number, unit: string, size: string }
+ */
+function calculateUnitPrice(price, quantity, weight, productName) {
+  // Parse the price value
+  const priceValue = parseFloat((price || '').replace(/[^0-9.]/g, '')) || 0;
+
+  if (priceValue === 0) {
+    return { value: 0, unit: '', size: '' };
+  }
+
+  // First, check if weight was captured from the receipt (e.g., "Wt 2.57 lb" for produce)
+  if (weight) {
+    const lbMatch = weight.match(/([\d.]+)\s*lb/i);
+    const ozMatch = weight.match(/([\d.]+)\s*oz/i);
+    const galMatch = weight.match(/([\d.]+)\s*gal/i);  // fuel receipts (Tom Thumb, Kroger)
+
+    if (galMatch && parseFloat(galMatch[1]) > 0) {
+      return { value: priceValue / parseFloat(galMatch[1]), unit: 'gal', size: weight };
+    } else if (lbMatch) {
+      const weightValue = parseFloat(lbMatch[1]);
+      if (weightValue > 0) {
+        const unitPrice = priceValue / weightValue;
+        return { value: unitPrice, unit: 'lb', size: weight };
+      }
+    } else if (ozMatch) {
+      const weightValue = parseFloat(ozMatch[1]);
+      if (weightValue > 0) {
+        const unitPrice = priceValue / weightValue;
+        return { value: unitPrice, unit: 'oz', size: weight };
+      }
+    }
+  }
+
+  // Next, try to extract size info from product name
+  const sizeInfo = extractSizeFromProductName(productName);
+  if (sizeInfo && sizeInfo.value > 0) {
+    // The price is the line total, so 2 x "Milk, 1 Gallon" covers 2 gallons. Only whole-number
+    // quantities count as package counts (a fractional quantity is a weight, handled above).
+    const q = Number(quantity);
+    const packs = Number.isInteger(q) && q > 1 ? q : 1;
+    const unitPrice = priceValue / (sizeInfo.value * packs);
+    return { value: unitPrice, unit: sizeInfo.unit, size: sizeInfo.size };
+  }
+
+  // For items with quantity > 1 (bought multiple of same item)
+  if (quantity && quantity > 1) {
+    const unitPrice = priceValue / quantity;
+    return { value: unitPrice, unit: 'ea', size: '' };
+  }
+
+  // Single item or quantity = 1, unit price is same as price
+  return { value: priceValue, unit: 'ea', size: '' };
+}
+
+/**
+ * Build the single-sheet purchase history workbook. Returns the .xlsx bytes.
+ */
+async function buildCombinedWorkbook(orders) {
+  const workbook = new ExcelJS.Workbook();
+  const worksheet = workbook.addWorksheet('Purchase History');
+
+  // Define columns
+  worksheet.columns = [
+    { header: 'Order Date', key: 'orderDate', width: 12 },
+    { header: 'Order ID', key: 'orderId', width: 25 },
+    { header: 'Product Name', key: 'productName', width: 50 },
+    { header: 'Quantity', key: 'quantity', width: 10 },
+    { header: 'Size', key: 'size', width: 12 },
+    { header: 'Price', key: 'price', width: 12 },
+    { header: 'Unit Price', key: 'unitPrice', width: 12 },
+    { header: 'Unit Measure', key: 'unitMeasure', width: 12 },
+    { header: 'Product Link', key: 'productLink', width: 40 },
+    { header: 'Store Location', key: 'storeLocation', width: 25 },
+    { header: 'City', key: 'city', width: 15 },
+    { header: 'State', key: 'state', width: 8 },
+    { header: 'Order Total', key: 'orderTotal', width: 12 }
+  ];
+
+  // Style header row with ReceiptPulse purple
+  worksheet.getRow(1).font = { bold: true };
+  worksheet.getRow(1).fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: 'FF667EEA' }
+  };
+  worksheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+
+  // Add data rows
+  orders.forEach(order => {
+    // Parse the date once for this order
+    const formattedDate = parseOrderDate(order.orderDate);
+
+    // Get store location info
+    const storeLocation = order.storeLocation;
+    const storeName = storeLocation ? storeLocation.storeName : '';
+    const city = storeLocation ? storeLocation.city : '';
+    const state = storeLocation ? storeLocation.state : '';
+    // Order total as charged (e.g. "$132.75"), used to match the order to a bank transaction
+    const orderTotal = order.orderTotal ? parseFloat(String(order.orderTotal).replace(/[^0-9.]/g, '')) || '' : '';
+
+    if (order.items && order.items.length > 0) {
+      order.items.forEach((item) => {
+        // Calculate unit price (pass product name for size extraction)
+        const unitPriceInfo = calculateUnitPrice(item.price, item.quantity, item.weight, item.productName);
+
+        // Repeat order info for every item row
+        worksheet.addRow({
+          orderDate: formattedDate,
+          orderId: order.orderId,
+          storeLocation: storeName,
+          city: city,
+          state: state,
+          orderTotal: orderTotal,
+          productName: item.productName,
+          quantity: item.quantity,
+          size: unitPriceInfo.size || item.weight || '',
+          price: item.price,
+          unitPrice: unitPriceInfo.value > 0 ? unitPriceInfo.value : '',
+          unitMeasure: unitPriceInfo.unit || '',
+          productLink: item.productLink ? {
+            text: 'View Product',
+            hyperlink: item.productLink
+          } : ''
+        });
+      });
+    } else {
+      // Order with no items (shouldn't happen but handle gracefully)
+      worksheet.addRow({
+        orderDate: formattedDate,
+        orderId: order.orderId,
+        storeLocation: storeName,
+        city: city,
+        state: state,
+        orderTotal: orderTotal,
+        productName: 'No items found',
+        quantity: '',
+        size: '',
+        price: '',
+        unitPrice: '',
+        unitMeasure: '',
+        productLink: ''
+      });
+    }
+  });
+
+  // Apply number format to price columns
+  worksheet.getColumn('price').numFmt = '$#,##0.00';
+  worksheet.getColumn('unitPrice').numFmt = '$#,##0.00';
+  worksheet.getColumn('orderTotal').numFmt = '$#,##0.00';
+
+  return workbook.xlsx.writeBuffer();
+}

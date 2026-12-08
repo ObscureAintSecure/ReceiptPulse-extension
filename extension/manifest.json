@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "ReceiptPulse",
+  "version": "1.5.0",
+  "description": "Export your Walmart, Kroger, Tom Thumb and Albertsons receipts to Excel and track what you pay for each item.",
+  "permissions": ["storage", "scripting", "downloads", "notifications"],
+  "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "images/icon16.png",
+      "48": "images/icon48.png",
+      "128": "images/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "images/icon16.png",
+    "48": "images/icon48.png",
+    "128": "images/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.kroger.com/*"],
+      "js": ["kroger_capture.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.kroger.com/*"],
+      "js": ["kroger_bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.walmart.com/orders*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

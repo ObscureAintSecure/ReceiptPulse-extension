@@ -1,0 +1,597 @@
+/* ReceiptPulse popup: the Shelf Tag look from DESIGN.md (tag yellow, shelf ink, sale red on shelf paper).
+   Light only. Archivo is bundled in fonts/ (OFL); nothing is loaded from the network. */
+
+@font-face {
+  font-family: "Archivo";
+  src: url("fonts/archivo-var.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+}
+
+:root {
+  color-scheme: light;
+  --paper: #fbfaf4;
+  --surface: #ffffff;
+  --ink: #16161a;
+  --muted: #55534a;
+  --line: #d9d6c8;
+  --tag: #ffd21f;
+  --red: #c41f16;
+  --red-pressed: #a8180f;
+  --red-lip: #7d120c;
+  --blue: #1f5fbf;
+  --tint: rgba(22, 22, 26, .06);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+::selection { background: var(--tag); color: var(--ink); }
+
+body {
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  width: 460px;
+  min-height: 480px;
+  overflow-x: hidden;   /* Chrome caps popups at 600px tall; scroll rather than clip if a state runs longer */
+}
+
+svg { stroke-linecap: round; stroke-linejoin: round; }
+
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+
+.container {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.hidden { display: none !important; }
+
+/* Header: white strip with an ink rule, like the website */
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 2px solid var(--ink);
+}
+
+.header .header-logo {
+  height: 28px;
+  width: auto;
+}
+
+.help-btn {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: 2px;
+  color: var(--ink);
+  font: 800 13px/1 "Archivo", sans-serif;
+  font-stretch: 85%;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+  cursor: pointer;
+}
+
+.help-btn:hover { border-color: var(--ink); }
+.help-btn svg { flex-shrink: 0; }
+
+main {
+  flex: 1;
+  padding: 12px 16px;
+}
+
+.store-title {
+  font-family: "Archivo", "Arial Narrow", sans-serif;
+  font-stretch: 78%;
+  font-weight: 900;
+  font-size: 21px;
+  line-height: 1;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  box-shadow: 0 2px 0 var(--ink);
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.card:last-child { margin-bottom: 0; }
+
+/* Not on a supported page */
+.error-state {
+  text-align: center;
+  padding: 16px 8px;
+}
+
+.error-state svg {
+  margin-bottom: 12px;
+  color: var(--ink);
+}
+
+.error-state p {
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.store-links {
+  text-align: left;
+  margin: 8px 0 0 18px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.store-links li { margin-bottom: 4px; }
+.store-links strong { color: var(--ink); }
+
+a, .link {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+a:hover, .link:hover { color: var(--blue); }
+
+/* Inputs */
+.input-group { margin-bottom: 12px; }
+
+.input-group label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.input-group input[type="number"],
+.input-group select {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  font: inherit;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+input[type="checkbox"] { accent-color: var(--ink); }
+
+/* Buttons are tags: the main action is the red sale tag, the rest are printed on paper */
+.button-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 16px;
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 2px 0 var(--ink);
+  font: 800 14px/1 "Archivo", sans-serif;
+  font-stretch: 85%;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) { background: var(--tag); color: var(--ink); }
+
+.btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.btn-primary,
+.btn-success {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+  box-shadow: 0 2px 0 var(--red-lip);
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-success:hover:not(:disabled) {
+  background: var(--red-pressed);
+  color: #fff;
+}
+
+.btn-success {
+  width: 100%;
+  margin-top: 12px;
+}
+
+/* Cancel and Stop are not the main action, so they print on paper (red is for the main action only) */
+.btn-secondary,
+.btn-danger {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* Progress */
+.progress-area {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--tint);
+  border-radius: 2px;
+}
+
+.progress-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border: 2px solid var(--line);
+  border-top-color: var(--ink);
+  border-radius: 50%;
+  animation: spin .8s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 2.4s; }
+}
+
+.cache-info {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--tint);
+  border-radius: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Receipt list */
+.order-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.order-header h2 {
+  font-family: "Archivo", "Arial Narrow", sans-serif;
+  font-stretch: 85%;
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+
+.select-all {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.select-all input { width: 16px; height: 16px; cursor: pointer; }
+.select-all label { cursor: pointer; color: var(--muted); }
+
+.select-links {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.order-list {
+  max-height: 144px;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  scrollbar-color: var(--ink) var(--paper);
+  scrollbar-width: thin;
+}
+
+.order-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.order-item:last-child { border-bottom: none; }
+.order-item:hover { background: var(--tint); }
+.order-item:has(input:checked) { background: #fff6cc; }
+.order-item:has(input:checked):hover { background: #ffef9e; }
+
+.order-item input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.order-item-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.order-item-date {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.order-item-type {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.order-item-badge {
+  font: 800 11px/1 "Archivo", sans-serif;
+  font-stretch: 85%;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+  padding: 3px 6px;
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.order-item-badge.exported {
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+.order-list .list-note {
+  padding: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.store-buttons { margin-top: 12px; }
+
+#ttIntro {
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.progress-area:has(#ttStatus:empty) { display: none; }
+
+.store-buttons .btn-success {
+  flex: 1;
+  width: auto;
+  margin-top: 0;
+}
+
+.export-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Footer: where to look at the file */
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px 12px;
+  border-top: 2px solid var(--ink);
+  background: var(--paper);
+}
+
+.footer p {
+  flex: 1;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+.btn-cta {
+  flex-shrink: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+
+/* Export running note */
+.export-info-box {
+  background: var(--tag);
+  border-radius: 2px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.badge-icon-wrapper {
+  display: inline-block;
+  position: relative;
+  vertical-align: middle;
+  margin: 0 3px;
+}
+
+.badge-icon { width: 20px; height: 20px; vertical-align: middle; }
+
+.badge-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  background: var(--ink);
+  border-radius: 2px;
+  color: var(--tag);
+  font-size: 9px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+/* How it works */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+}
+
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(22, 22, 26, .55);
+}
+
+.modal-content {
+  position: relative;
+  background: var(--paper);
+  margin: 8px;
+  border: 2px solid var(--ink);
+  border-radius: 2px;
+  max-height: calc(100% - 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 2px solid var(--ink);
+}
+
+.modal-header h2 {
+  font-family: "Archivo", "Arial Narrow", sans-serif;
+  font-stretch: 78%;
+  font-weight: 900;
+  font-size: 24px;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.modal-close {
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  box-shadow: 0 2px 0 var(--ink);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.modal-close:hover { background: var(--tag); }
+
+.modal-body {
+  padding: 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.step {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.step-number {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tag);
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  font: 900 20px/1 "Archivo", sans-serif;
+  font-stretch: 62%;
+}
+
+.step-content { flex: 1; }
+
+.step-content h3 {
+  font-family: "Archivo", "Arial Narrow", sans-serif;
+  font-stretch: 85%;
+  font-weight: 800;
+  font-size: 15px;
+  line-height: 1.15;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.step-content p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.modal-body .info-box {
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  margin-top: 12px;
+}
+
+.modal-body .info-box svg { flex-shrink: 0; margin-top: 2px; }
+
+.modal-body .info-box strong {
+  display: block;
+  font-family: "Archivo", sans-serif;
+  font-stretch: 85%;
+  font-weight: 800;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: .02em;
+  margin-bottom: 4px;
+}
+
+.modal-body .info-box p {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
