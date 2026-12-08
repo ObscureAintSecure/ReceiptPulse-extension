@@ -427,11 +427,13 @@ input[type="checkbox"] { accent-color: var(--ink); }
   flex-shrink: 0;
   text-align: center;
   text-transform: none;   /* normal case: it carries a web address (owner, 2026-12-08) */
+  background: var(--tag);   /* tag yellow by default (owner, 2026-12-08); hover flips to white */
   font-stretch: 100%;
   letter-spacing: 0;
   padding: 9px 12px;
   font-size: 13px;
 }
+.btn-cta:hover:not(:disabled) { background: var(--surface); }
 
 /* Export running note */
 .export-info-box {
