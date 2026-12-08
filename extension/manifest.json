@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReceiptPulse",
   "version": "1.6.0",
-  "description": "Export your Walmart, Kroger, Tom Thumb, Albertsons, CVS and Walgreens receipts to Excel and track what you pay for each item.",
+  "description": "Save your Walmart, Kroger, Tom Thumb, Albertsons, CVS and Walgreens receipts to Excel. Works with ReceiptPulse.com to track prices.",
   "permissions": ["storage", "scripting", "downloads", "notifications"],
   "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*", "https://www.cvs.com/*", "https://www.walgreens.com/*"],
   "background": {
