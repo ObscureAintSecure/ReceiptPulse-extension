@@ -27,6 +27,17 @@ function parseOrderDate(dateStr) {
     return `${month}/${day}/${year}`;
   }
 
+  // No year, like Walmart's recent delivery status "Delivered Thu, Jul 2, 10:58am" (only used when the
+  // order page had no order date): the most recent past date with that month and day. Without this the
+  // row kept the raw text, and the viewer drops rows whose date it can't read.
+  const noYear = dateStr.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})\b(?!,?\s*\d{4})/i);
+  if (noYear) {
+    const m = +months[noYear[1].toLowerCase().substring(0, 3)], d = +noYear[2], now = new Date();
+    let y = now.getFullYear();
+    if (new Date(y, m - 1, d) > now) y--;
+    return `${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}/${y}`;
+  }
+
   // If no match, return original string
   return dateStr;
 }

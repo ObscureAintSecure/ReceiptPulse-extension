@@ -362,14 +362,17 @@ function extractOrderDetails() {
       details.orderType = typeCaption ? typeCaption.textContent.trim() : '';
     }
 
-    // Walmart renames its CSS classes, so if the class selector missed, take the first
-    // heading that holds a full date like "Dec 05, 2026 purchase"
-    if (!details.orderDate) {
-      const fullDate = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}\b/i;
-      const scope = infoCard || document;
-      const heading = [...scope.querySelectorAll('h1, h2, h3')]
-        .find(h => fullDate.test(h.textContent));
-      if (heading) details.orderDate = heading.textContent.trim();
+    // The order date heading: "Dec 08, 2026 purchase" (in store) or "Aug 19, 2026 order" (delivery,
+    // pickup). Its class print-bill-date has held while Walmart renamed the others (seen 2026-12-08).
+    // Delivery orders also carry a status heading ("Delivered Mon, Aug 24, 1:28pm", or with a year once
+    // it's older), which is the delivery date, not the order date, so headings ending in "order" or
+    // "purchase" win over any other heading with a date.
+    const fullDate = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}\b/i;
+    const billDate = document.querySelector('.print-bill-date');
+    if (billDate && fullDate.test(billDate.textContent)) details.orderDate = billDate.textContent.trim();
+    if (!fullDate.test(details.orderDate)) {
+      const headings = [...document.querySelectorAll('h1, h2, h3')].map(h => h.textContent.trim()).filter(t => fullDate.test(t));
+      details.orderDate = headings.find(t => /\b(order|purchase)$/i.test(t)) || headings.find(t => !/^delivered\b/i.test(t)) || details.orderDate;
     }
 
     // Get transaction code (TC#)
