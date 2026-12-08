@@ -426,6 +426,9 @@ input[type="checkbox"] { accent-color: var(--ink); }
 .btn-cta {
   flex-shrink: 0;
   text-align: center;
+  text-transform: none;   /* normal case: it carries a web address (owner, 2026-12-08) */
+  font-stretch: 100%;
+  letter-spacing: 0;
   padding: 9px 12px;
   font-size: 13px;
 }
