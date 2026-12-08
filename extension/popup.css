@@ -407,8 +407,9 @@ input[type="checkbox"] { accent-color: var(--ink); }
 /* Footer: where to look at the file */
 .footer {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;   /* text above a full-width button: the longer label squeezed the text beside it */
+  align-items: stretch;
+  gap: 8px;
   padding: 10px 16px 12px;
   border-top: 2px solid var(--ink);
   background: var(--paper);
@@ -424,6 +425,7 @@ input[type="checkbox"] { accent-color: var(--ink); }
 
 .btn-cta {
   flex-shrink: 0;
+  text-align: center;
   padding: 9px 12px;
   font-size: 13px;
 }
