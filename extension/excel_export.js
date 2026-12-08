@@ -52,8 +52,9 @@ function extractSizeFromProductName(productName) {
     }
   }
 
+  // Numbers may start with a dot (".7 oz"); "\d+\.?\d*" read those as 7 oz, so unit prices came out 10x low.
   // Gallon pattern (e.g., "1 gallon", "0.5 gallon")
-  const gallonMatch = productName.match(/(\d+\.?\d*)\s*gal(?:lon)?s?\b/i);
+  const gallonMatch = productName.match(/(\d*\.?\d+)\s*gal(?:lon)?s?\b/i);
   if (gallonMatch) {
     const value = parseFloat(gallonMatch[1]);
     if (value > 0) {
@@ -62,7 +63,7 @@ function extractSizeFromProductName(productName) {
   }
 
   // Fluid ounce pattern (e.g., "96 fl oz", "64 fluid ounce")
-  const flOzMatch = productName.match(/(\d+\.?\d*)\s*(?:fl\.?\s*oz|fluid\s*(?:oz|ounces?))\b/i);
+  const flOzMatch = productName.match(/(\d*\.?\d+)\s*(?:fl\.?\s*oz|fluid\s*(?:oz|ounces?))\b/i);
   if (flOzMatch) {
     const value = parseFloat(flOzMatch[1]);
     if (value > 0) {
@@ -71,7 +72,7 @@ function extractSizeFromProductName(productName) {
   }
 
   // Pound pattern (e.g., "13.5 lb", "2.25 lbs", "5 pound")
-  const lbMatch = productName.match(/(\d+\.?\d*)\s*(?:lb|lbs|pound)s?\b/i);
+  const lbMatch = productName.match(/(\d*\.?\d+)\s*(?:lb|lbs|pound)s?\b/i);
   if (lbMatch) {
     const value = parseFloat(lbMatch[1]);
     if (value > 0) {
@@ -80,7 +81,7 @@ function extractSizeFromProductName(productName) {
   }
 
   // Ounce/weight pattern (e.g., "12 oz", "7.75 ounce", "28oz")
-  const ozMatch = productName.match(/(\d+\.?\d*)\s*(?:oz|ounces?)\b/i);
+  const ozMatch = productName.match(/(\d*\.?\d+)\s*(?:oz|ounces?)\b/i);
   if (ozMatch) {
     const value = parseFloat(ozMatch[1]);
     if (value > 0) {
@@ -165,8 +166,42 @@ function calculateUnitPrice(price, quantity, weight, productName) {
   return { value: priceValue, unit: 'ea', size: '' };
 }
 
+// Store time zone by state, for receipts that give the time in UTC. States split across two zones
+// use the zone most of their people live in, so a store in the other part can land an hour off.
+const STATE_TZ = Object.fromEntries([
+  ['America/New_York', 'CT DE DC FL GA IN KY ME MD MA MI NH NJ NY NC OH PA RI SC VT VA WV'],
+  ['America/Chicago', 'AL AR IL IA KS LA MN MS MO NE ND OK SD TN TX WI'],
+  ['America/Denver', 'CO ID MT NM UT WY'], ['America/Phoenix', 'AZ'],
+  ['America/Los_Angeles', 'CA NV OR WA'], ['America/Anchorage', 'AK'], ['Pacific/Honolulu', 'HI'],
+].flatMap(([tz, states]) => states.split(' ').map(s => [s, tz])));
+
+/**
+ * Morning (before 12:00), Afternoon (12:00-16:59) or Evening, in the store's local time. Exact times
+ * never go into the file. when: an ISO time. utc: true when a time without a zone is UTC (Kroger, CVS);
+ * otherwise a time without a zone is read as the store's own clock. Returns '' when it can't tell.
+ */
+function partOfDay(when, state, utc) {
+  let s = String(when || '').trim();
+  if (!/T\d{2}:\d{2}/.test(s)) return '';
+  const zoned = /(Z|[+-]\d{2}:?\d{2})$/i.test(s);
+  let hour;
+  if (zoned || utc) {
+    const tz = STATE_TZ[String(state || '').toUpperCase()];
+    const d = new Date(zoned ? s : s + 'Z');
+    if (!tz || isNaN(d)) return '';
+    hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(d));
+  } else {
+    hour = Number(s.match(/T(\d{2}):/)[1]);
+  }
+  return hour < 12 ? 'Morning' : hour < 17 ? 'Afternoon' : 'Evening';
+}
+
+// Money rounded to cents, or '' when the store doesn't give it
+const cents = v => (v === '' || v == null || !Number.isFinite(Number(v)) ? '' : Math.round(Number(v) * 100) / 100);
+
 /**
  * Build the single-sheet purchase history workbook. Returns the .xlsx bytes.
+ * Optional per order: partOfDay, storeNo. Optional per item: regularPrice, discount (line totals), upc.
  */
 async function buildCombinedWorkbook(orders) {
   const workbook = new ExcelJS.Workbook();
@@ -186,7 +221,13 @@ async function buildCombinedWorkbook(orders) {
     { header: 'Store Location', key: 'storeLocation', width: 25 },
     { header: 'City', key: 'city', width: 15 },
     { header: 'State', key: 'state', width: 8 },
-    { header: 'Order Total', key: 'orderTotal', width: 12 }
+    { header: 'Order Total', key: 'orderTotal', width: 12 },
+    // Blank when a store doesn't provide them. Price stays the paid price.
+    { header: 'Part of Day', key: 'partOfDay', width: 11 },
+    { header: 'Store Number', key: 'storeNo', width: 12 },
+    { header: 'Regular Price', key: 'regularPrice', width: 12 },
+    { header: 'Discount', key: 'discount', width: 10 },
+    { header: 'UPC', key: 'upc', width: 15 }
   ];
 
   // Style header row with ReceiptPulse purple
@@ -233,7 +274,12 @@ async function buildCombinedWorkbook(orders) {
           productLink: item.productLink ? {
             text: 'View Product',
             hyperlink: item.productLink
-          } : ''
+          } : '',
+          partOfDay: order.partOfDay || '',
+          storeNo: order.storeNo || '',
+          regularPrice: cents(item.regularPrice),
+          discount: cents(item.discount),
+          upc: item.upc ? String(item.upc) : ''
         });
       });
     } else {
@@ -260,6 +306,8 @@ async function buildCombinedWorkbook(orders) {
   worksheet.getColumn('price').numFmt = '$#,##0.00';
   worksheet.getColumn('unitPrice').numFmt = '$#,##0.00';
   worksheet.getColumn('orderTotal').numFmt = '$#,##0.00';
+  worksheet.getColumn('regularPrice').numFmt = '$#,##0.00';
+  worksheet.getColumn('discount').numFmt = '$#,##0.00';
 
   return workbook.xlsx.writeBuffer();
 }

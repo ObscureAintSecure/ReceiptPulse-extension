@@ -728,12 +728,16 @@ function tomThumbToOrder(d) {
     orderDate: d.dateString,             // "Dec 6, 2026"
     orderTotal: d.finalTotal,            // what was charged; matches the bank transaction
     storeLocation: { storeName: `${d.storeName} #${d.storeId}`, city: d.address?.city || '', state: d.address?.state || '' },
+    partOfDay: partOfDay(d.posDateTime, d.address?.state, false),   // posDateTime's zone isn't known; see partOfDay
+    storeNo: d.storeId || '',
     items: d.items.map(x => {
       const q = Number(x.quantity);
       // Weighed items sometimes carry the weight in quantity; fuel carries gallons
       const weight = x.isFuel ? `${q} gal` : (x.weightItem && !Number.isInteger(q) ? `${q} lb` : '');
       const name = x.name && x.name !== 'Item name not found' ? x.name : `Item name not found (UPC ${x.id})`;
-      return { productName: name, quantity: q, price: `$${x.reducedPriceTotal}`, weight };
+      // Basket-level "Member/4u" coupons aren't in discountTotal, so Discount can be lower than what was saved
+      return { productName: name, quantity: q, price: `$${x.reducedPriceTotal}`, weight,
+        regularPrice: x.regularPriceTotal, discount: x.discountTotal == null ? '' : Math.abs(x.discountTotal), upc: x.id || '' };
     }),
   };
 }
@@ -788,7 +792,7 @@ async function saveKrogerCaptures(purchaseKeys, details) {
     // purchaseKey "2026-01-15_000_00123_1_000001" -> receiptKey "000~00123~2026-01-15~1~000001"
     const [date, div, store, term, txn] = String(pk).split('_');
     const key = `${div}~${store}~${date}~${term}~${txn}`;
-    try { saved[key] = krogerToOrder(details[i]); keys.push(key); } catch (e) { /* unexpected shape; skip */ }
+    try { saved[key] = krogerToOrder(details[i], store); keys.push(key); } catch (e) { /* unexpected shape; skip */ }
   });
   await chrome.storage.local.set({ rp_captured_kroger: saved });
   keys.forEach(k => { if (captureWaiters[k]) captureWaiters[k](true); });
@@ -827,15 +831,19 @@ async function krogerFetch(kind, arg) {
   }
 }
 
-function krogerToOrder(d) {
+// store: the store part of the receipt key ("00123")
+function krogerToOrder(d, store) {
   const usd = s => (s == null ? null : parseFloat(String(s).replace(/[^0-9.-]/g, '')));
   const when = new Date(d.receiptCreateDateTime.value);   // UTC; show the local date like the receipt
+  const state = d.storeInfo?.address?.stateProvince || '';
   return {
     orderId: d.purchaseId.receiptId,
     orderDate: when.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
     orderTotal: usd(d.costSummary.total),   // what was charged; matches the bank transaction
     storeLocation: { storeName: `Kroger ${d.storeInfo?.vanityName || ''}`.trim(),
-                     city: d.storeInfo?.address?.cityTown || '', state: d.storeInfo?.address?.stateProvince || '' },
+                     city: d.storeInfo?.address?.cityTown || '', state },
+    partOfDay: partOfDay(d.receiptCreateDateTime.value, state, true),
+    storeNo: /^\d+$/.test(store || '') ? String(Number(store)) : '',
     items: (d.items || []).map(i => {
       const p = i.purchasedData, q = Number(p.quantityInfo.received);
       const size = p.displayInfo?.customerFacingSize || '';
@@ -845,7 +853,11 @@ function krogerToOrder(d) {
         : m ? `${+(parseFloat(m[1]) * q).toFixed(3)} ${m[2].toLowerCase()}` : '';
       const name = p.displayInfo?.description ? `${p.displayInfo.description}${size && !p.isWeighted && p.itemType !== 'FUEL' ? ', ' + size : ''}`
         : `Item name not found (UPC ${p.upc})`;
-      return { productName: name, quantity: q, price: `$${usd(p.pricingInfo.totalPricePaid).toFixed(2)}`, weight };
+      // originalUnitPrice is the shelf price per unit (per lb for weighed items, per gallon for fuel)
+      const paid = usd(p.pricingInfo.totalPricePaid), orig = usd(p.pricingInfo.originalUnitPrice);
+      const regular = orig > 0 && q > 0 ? Math.round(orig * q * 100) / 100 : '';
+      return { productName: name, quantity: q, price: `$${paid.toFixed(2)}`, weight,
+        regularPrice: regular, discount: regular === '' ? '' : Math.max(0, regular - paid), upc: p.upc || '' };
     }),
   };
 }
@@ -986,7 +998,8 @@ async function cvsFetch(kind, arg) {
     const groups = [...(d.inStore || []), ...(d.pickup || []), ...(d.shipped || [])];
     return { status: 200, order: { number: d.number, type, date: d.date, total: d.cost && d.cost.total, state: (d.cost && d.cost.state) || '',
       storeId: groups.map(g => g.pickupStoreId).find(Boolean) || String(d.number).split('-')[0],
-      items: groups.flatMap(g => (g.fsItems || []).map(i => ({ name: i.name, qty: i.qty, size: i.itemSize, uom: i.itemSizeUOM, price: i.priceFinal }))) } };
+      items: groups.flatMap(g => (g.fsItems || []).map(i => ({ name: i.name, qty: i.qty, size: i.itemSize, uom: i.itemSizeUOM, price: i.priceFinal,
+        regular: i.priceTotal, savings: i.savings }))) } };
   } catch (e) {
     return { status: 0 };
   }
@@ -999,6 +1012,8 @@ function cvsToOrder(d) {
     orderTotal: parseFloat(d.total),         // what was charged
     storeLocation: { storeName: d.type === 'STORE' ? `CVS #${d.storeId}` : 'CVS online', city: '', state: d.state },
     storeNumber: d.type === 'STORE' ? d.storeId : '',   // for the city lookup in collectPaced; removed before export
+    storeNo: d.type === 'STORE' ? d.storeId : '',
+    partOfDay: d.type === 'STORE' ? partOfDay(d.date, d.state, true) : '',
     items: d.items.map(i => {
       const q = Number(i.qty) || 1, size = parseFloat(i.size), uom = String(i.uom || '').toUpperCase();
       const sized = size > 0 && uom && uom !== 'EACH';
@@ -1006,7 +1021,10 @@ function cvsToOrder(d) {
       const name = sized && !String(i.name).includes(String(size)) ? `${i.name}, ${size} ${uom.toLowerCase()}` : i.name;
       // Liquids come as "OZ" too ("... 4 Fl Oz Bottle"); leave those to the name, which says fl oz
       const weight = sized && (uom === 'OZ' || uom === 'LB') && !/\bfl\.?\s*oz\b/i.test(i.name) ?`${+(size * q).toFixed(3)} ${uom.toLowerCase()}` : '';
-      return { productName: name, quantity: q, price: `$${parseFloat(i.price).toFixed(2)}`, weight };
+      // priceTotal before savings, priceFinal after (only zero-savings lines seen so far); CVS gives no UPC
+      const reg = parseFloat(i.regular), sav = Math.abs(parseFloat(i.savings));
+      return { productName: name, quantity: q, price: `$${parseFloat(i.price).toFixed(2)}`, weight,
+        regularPrice: reg >= 0 ? reg : '', discount: sav >= 0 ? sav : '' };
     }),
   };
 }
@@ -1041,6 +1059,7 @@ async function walgreensFetch(kind, arg) {
     const o = found && JSON.parse(found[1]).purchaseDetails?.order;
     if (!o) return { status: 0 };
     return { status: 200, order: { id: o.orderId || id, y, m, d, store: o.storeDescription || '', storeNumber: o.storeNumber,
+      at: o.purchaseDateObj || '',   // store's own clock, no zone
       total: o.priceInfo && o.priceInfo.orderTotal,
       items: (o.items || []).map(i => ({ name: i.productInfo?.baseInfo?.displayName, qty: i.fulfillmentInfo?.quantityOrdered,
         price: i.priceInfo?.rawTotalSalePrice, upc: i.upc })) } };
@@ -1058,10 +1077,12 @@ function walgreensToOrder(d) {
     orderDate: fmtDate(new Date(+d.y, +d.m - 1, +d.d)),
     orderTotal: parseFloat(d.total),
     storeLocation: { storeName: `Walgreens #${d.storeNumber || ''}`.replace(/ #$/, ''), city, state: loc ? loc[2] : '' },
+    partOfDay: partOfDay(d.at, loc ? loc[2] : '', false),
+    storeNo: d.storeNumber || '',
     // Only items with a UPC, to keep prescription lines out of the file (not seen on a receipt yet;
-    // a prescription has no product UPC, so this is the safe side)
+    // a prescription has no product UPC, so this is the safe side). No regular price per line.
     items: d.items.filter(i => i.upc && i.name).map(i => ({ productName: i.name, quantity: Number(i.qty) || 1,
-      price: `$${parseFloat(i.price).toFixed(2)}`, weight: '' })),
+      price: `$${parseFloat(i.price).toFixed(2)}`, weight: '', upc: i.upc })),
   };
 }
 

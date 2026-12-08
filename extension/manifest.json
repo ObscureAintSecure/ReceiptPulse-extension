@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ReceiptPulse",
-  "version": "1.6.0",
-  "description": "Save your Walmart, Kroger, Tom Thumb, Albertsons, CVS and Walgreens receipts to Excel. Works with ReceiptPulse.com to track prices.",
+  "version": "1.6.1",
+  "description": "Receipt Pulse saves Walmart, Kroger, Tom Thumb, Albertsons, CVS and Walgreens receipts to Excel. Share prices on ReceiptPulse.com.",
   "permissions": ["storage", "scripting", "downloads", "notifications"],
   "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*", "https://www.cvs.com/*", "https://www.walgreens.com/*"],
   "background": {
