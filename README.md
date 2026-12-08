@@ -20,7 +20,7 @@ Your store isn't here? Many grocery chains show receipts on their website, and a
 
 ## Privacy
 
-The extension only talks to the store website you're signed in to. Receipts are saved to your computer as an Excel file. It keeps a little data in the browser's extension storage (which receipts you exported, the Walmart order list, Kroger receipts it has read) so later exports only fetch new receipts. Full policy: https://receiptpulse.com/privacy/
+The extension only talks to the store website you're signed in to. Receipts are saved to your computer as an Excel file. It keeps a little data in the browser's extension storage (which receipts you exported, the Walmart order list, Kroger receipts it has read, CVS store towns) so later exports only fetch new receipts. Full policy: https://receiptpulse.com/privacy/
 
 ReceiptPulse is not affiliated with Walmart, Kroger, Albertsons, Tom Thumb, CVS, Walgreens or any other retailer.
 

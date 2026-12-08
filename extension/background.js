@@ -910,7 +910,55 @@ async function collectPaced(store, tabId, job, keys) {
     if (i < keys.length - 1) await sleep(2000);
   }
   if (rxOnly) job.note = `${job.note ? job.note + ' ' : ''}${rxOnly} receipt${rxOnly > 1 ? 's' : ''} had only pharmacy items, which ReceiptPulse leaves out.`;
+  // CVS receipts carry only a store number. Look up each new store's city (public store info) and
+  // remember it in rp_cvs_store_cities. CVS's bot protection allows about 3 lookups per page load,
+  // then answers 403 until the page is reloaded, so on a 403 the CVS tab is reloaded once and the
+  // lookups go on. A second 403 in a row stops them; those cities stay blank until a later export.
+  if (store === 'cvs') {
+    const cities = (await chrome.storage.local.get('rp_cvs_store_cities')).rp_cvs_store_cities || {};
+    const todo = [...new Set(receipts.map(o => o.storeNumber).filter(id => id && !cities[id]))];
+    let reloaded = false;
+    for (let i = 0; i < todo.length; i++) {
+      if (job.cancelled) throw new Error('cancelled');
+      job.progress = `Looking up store city ${i + 1} of ${todo.length}...`;
+      const r = await runInTab(tabId, cvsStoreCity, [todo[i]], 'MAIN').catch(() => null);
+      if (r && r.status === 403) {
+        if (reloaded) break;
+        job.progress = 'Reloading the CVS page to look up more store cities...';
+        await chrome.tabs.reload(tabId).catch(() => {});
+        await sleep(1000);   // so the tab is loading before waitForTabComplete checks it
+        await waitForTabComplete(tabId, 30000);
+        await sleep(4000);
+        reloaded = true;
+        i--;   // try this store again
+        continue;
+      }
+      reloaded = false;
+      if (r && r.city) cities[todo[i]] = { city: r.city, state: r.state };
+      if (i < todo.length - 1) await sleep(3000);
+    }
+    if (todo.length) await chrome.storage.local.set({ rp_cvs_store_cities: cities });
+    receipts.forEach(o => { const c = cities[o.storeNumber]; if (c) { o.storeLocation.city = c.city; o.storeLocation.state = c.state || o.storeLocation.state; } delete o.storeNumber; });
+  }
   return { receipts, listed: keys.length - rxOnly };
+}
+
+// Runs in the CVS tab (MAIN world): the store lookup CVS's own Purchases page code uses. The apiKey is
+// the public store-service key from CVS's page code (NZ.storeServiceAPI), the same for every visitor.
+async function cvsStoreCity(storeNumber) {
+  if (location.hostname !== 'www.cvs.com') return { status: -1 };
+  const header = { apiKey: 'a2ff75c6-2da7-4299-929d-d670d827ab4a', appName: 'CVS_WEB', channelName: 'WEB', deviceToken: 'd9708df38d23192e',
+    deviceType: 'DESKTOP', responseFormat: 'JSON', securityType: 'apiKey', source: 'CVS_WEB', lineOfBusiness: 'RETAIL', type: 'retlegget' };
+  try {
+    const r = await fetch(`/RETAGPV3/storedetails/V3/getstoredetails?storeNumber=${encodeURIComponent(storeNumber)}`, { method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ request: { header } }) });
+    if (!r.ok) return { status: r.status };
+    const loc = (await r.json()).response?.details?.locations?.[0];
+    const city = String(loc?.addressCityDescriptionText || '').toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
+    return { status: 200, city, state: loc?.addressState || '' };
+  } catch (e) {
+    return { status: 0 };
+  }
 }
 
 // Runs in the CVS tab (MAIN world). cvs_capture.js keeps the ids from the page's own list request.
@@ -950,6 +998,7 @@ function cvsToOrder(d) {
     orderDate: fmtDate(new Date(d.date)),   // UTC; show the local date like the receipt
     orderTotal: parseFloat(d.total),         // what was charged
     storeLocation: { storeName: d.type === 'STORE' ? `CVS #${d.storeId}` : 'CVS online', city: '', state: d.state },
+    storeNumber: d.type === 'STORE' ? d.storeId : '',   // for the city lookup in collectPaced; removed before export
     items: d.items.map(i => {
       const q = Number(i.qty) || 1, size = parseFloat(i.size), uom = String(i.uom || '').toUpperCase();
       const sized = size > 0 && uom && uom !== 'EACH';
