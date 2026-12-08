@@ -560,6 +560,8 @@ const STORES = {
   walmart: { label: 'Walmart', file: 'ReceiptPulse_Walmart_Receipts.xlsx' },
   tomthumb: { label: 'Tom Thumb & Albertsons', file: 'ReceiptPulse_TomThumb_Receipts.xlsx' },
   kroger: { label: 'Kroger', file: 'ReceiptPulse_Kroger_Receipts.xlsx' },
+  cvs: { label: 'CVS', file: 'ReceiptPulse_CVS_Receipts.xlsx' },
+  walgreens: { label: 'Walgreens', file: 'ReceiptPulse_Walgreens_Receipts.xlsx' },
 };
 // One job per store, so different stores can export at the same time (each in its own tab)
 const storeExports = {};
@@ -587,6 +589,8 @@ async function storeList(store, tabId, refresh) {
 
 async function fetchStoreList(store, tabId, job) {
   if (store === 'walmart') return listWalmart(job);
+  if (store === 'cvs') return listCvs(tabId);
+  if (store === 'walgreens') return listWalgreens(tabId);
   if (store === 'kroger') {
     const receipts = [];
     for (let page = 1; page < 50; page++) {
@@ -627,10 +631,12 @@ async function startStoreExport(store, tabId, keys) {
   const job = storeExports[store] = { running: true, progress: 'Starting export...', result: '', cancelled: false, loadedKeys: [] };
   try {
     const { receipts, listed } = store === 'kroger' ? await collectKroger(tabId, job, keys)
-      : store === 'walmart' ? await collectWalmart(job, keys) : await collectAlbertsons(tabId, job, keys);
+      : store === 'walmart' ? await collectWalmart(job, keys)
+      : store === 'cvs' || store === 'walgreens' ? await collectPaced(store, tabId, job, keys)
+      : await collectAlbertsons(tabId, job, keys);
     if (job.cancelled) throw new Error('cancelled');
     job.progress = `Building Excel file (${receipts.length} receipts)...`;
-    const orders = (store === 'tomthumb' ? receipts.map(tomThumbToOrder) : receipts)   // Kroger and Walmart come back as orders already
+    const orders = (store === 'tomthumb' ? receipts.map(tomThumbToOrder) : receipts)   // the other stores come back as orders already
       .sort((a, b) => new Date(b.orderDate) - new Date(a.orderDate));
     const buffer = await buildCombinedWorkbook(orders);
     await chrome.downloads.download({ url: xlsxDataUrl(buffer), filename: cfg.file });
@@ -841,6 +847,172 @@ function krogerToOrder(d) {
         : `Item name not found (UPC ${p.upc})`;
       return { productName: name, quantity: q, price: `$${usd(p.pricingInfo.totalPricePaid).toFixed(2)}`, weight };
     }),
+  };
+}
+
+/* ---------- CVS and Walgreens ----------
+ * Both sites run bot protection, so every request runs in the signed-in tab's MAIN world (like
+ * Kroger's list) and the worker paces receipts 2 s apart. The page functions return only what the
+ * export uses: no payment, loyalty-card or profile fields, and no prescription lines.
+ * See docs/stores/cvs.md and docs/stores/walgreens.md.
+ */
+const fmtDate = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+async function listCvs(tabId) {
+  const out = [];
+  for (let page = 1; page <= 20; page++) {
+    const r = await runInTab(tabId, cvsFetch, ['list', page], 'MAIN');
+    if (r.status === -2) throw new Error('Open your CVS Purchases page (Account, then Purchases) and reload it, then open ReceiptPulse again.');
+    if (r.status === 401 || r.status === 403) throw new Error('Not signed in. Sign in to CVS, then try again.');
+    if (r.status !== 200) throw new Error(`purchase list request failed (${r.message || r.status || 'network error'})`);
+    // Orders with no front-store items are prescription-only; they're left out entirely
+    out.push(...r.orders.filter(o => o.fs).map(o => ({ key: `${o.number}~${o.type}`, date: fmtDate(new Date(o.date)),
+      total: parseFloat(o.total), kind: o.type === 'STORE' ? 'In-store' : 'Online' })));
+    if (r.page?.isLastPage !== false || !r.orders.length) break;
+    await sleep(1500);
+  }
+  return out;
+}
+
+async function listWalgreens(tabId) {
+  const out = [];
+  for (let page = 1; page <= 10; page++) {
+    const r = await runInTab(tabId, walgreensFetch, ['list', page], 'MAIN');
+    if (r.status === -2) throw new Error('Open Walgreens Order Status & History (Account, then Order Status & History), then open ReceiptPulse again.');
+    if (r.status !== 200) throw new Error('Walgreens did not return your purchases. Sign in again on walgreens.com (a "Hi, name" greeting alone is not enough), open Order Status & History, then try again.');
+    out.push(...r.orders.map(o => ({ key: `${o.id}~${o.y}-${o.m}-${o.d}`, date: fmtDate(new Date(+o.y, +o.m - 1, +o.d)),
+      total: Number(o.total), kind: 'In-store', store: o.store })));
+    if (!r.orders.length || out.length >= (r.count || 0)) break;
+    await sleep(1500);
+  }
+  return out;
+}
+
+async function collectPaced(store, tabId, job, keys) {
+  const [fetcher, toOrder] = store === 'cvs' ? [cvsFetch, cvsToOrder] : [walgreensFetch, walgreensToOrder];
+  const receipts = [];
+  let failedInARow = 0, rxOnly = 0;
+  for (let i = 0; i < keys.length; i++) {
+    if (job.cancelled) throw new Error('cancelled');
+    job.progress = `Fetching receipt ${i + 1} of ${keys.length}...`;
+    const r = await runInTab(tabId, fetcher, ['detail', keys[i]], 'MAIN');
+    if (r.status === -2) throw new Error('Reload your CVS Purchases page, then start the export again.');
+    let order = null;
+    try { if (r.status === 200 && r.order) order = toOrder(r.order); } catch (e) { /* unexpected shape; counted as not loaded */ }
+    if (order) {
+      failedInARow = 0;
+      job.loadedKeys.push(keys[i]);
+      if (order.items.length) receipts.push(order); else rxOnly++;
+    } else if (++failedInARow >= 2) {
+      job.note = `${STORES[store].label} stopped returning receipts, so this file is partial. Reload the page, then export the rest.`;
+      break;
+    }
+    if (i < keys.length - 1) await sleep(2000);
+  }
+  if (rxOnly) job.note = `${job.note ? job.note + ' ' : ''}${rxOnly} receipt${rxOnly > 1 ? 's' : ''} had only pharmacy items, which ReceiptPulse leaves out.`;
+  return { receipts, listed: keys.length - rxOnly };
+}
+
+// Runs in the CVS tab (MAIN world). cvs_capture.js keeps the ids from the page's own list request.
+// -1 = not on cvs.com, -2 = ids not seen yet (page opened before the extension, or not the Purchases page).
+async function cvsFetch(kind, arg) {
+  if (location.hostname !== 'www.cvs.com') return { status: -1 };
+  const ids = window.__rpCvsIds;
+  if (!ids) return { status: -2 };
+  const headers = { accept: 'application/json', 'content-type': 'application/json', 'x-new-encrypt': 'Y' };
+  if (ids.apiKey) headers['x-api-key'] = ids.apiKey;
+  const [number, type] = kind === 'list' ? [] : String(arg).split('~');
+  const body = kind === 'list'
+    ? { orders: { ecCardNo: ids.ecCardNo, memberId: ids.memberId, numberOfMonths: 18, category: [], status: [], type: [] }, page: { number: arg, totalResults: 50 } }
+    : { orderNumber: number, memberId: ids.memberId, ecCardNo: ids.ecCardNo, orderType: type || '' };
+  try {
+    const r = await fetch(`/api/retail/orders/v1/${kind === 'list' ? 'list' : 'details'}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    if (!r.ok) return { status: r.status };
+    const j = await r.json();
+    if (j.statusCode !== '0000') return { status: 0, message: j.statusDesc };
+    if (kind === 'list') {
+      return { status: 200, page: j.page, orders: (j.orders || []).map(o => ({ number: o.number, type: (o.type || [])[0] || '',
+        date: o.date, total: o.totalCost, fs: !!(o.items && o.items.fs && o.items.fs.total) })) };
+    }
+    const d = j.order;
+    const groups = [...(d.inStore || []), ...(d.pickup || []), ...(d.shipped || [])];
+    return { status: 200, order: { number: d.number, type, date: d.date, total: d.cost && d.cost.total, state: (d.cost && d.cost.state) || '',
+      storeId: groups.map(g => g.pickupStoreId).find(Boolean) || String(d.number).split('-')[0],
+      items: groups.flatMap(g => (g.fsItems || []).map(i => ({ name: i.name, qty: i.qty, size: i.itemSize, uom: i.itemSizeUOM, price: i.priceFinal }))) } };
+  } catch (e) {
+    return { status: 0 };
+  }
+}
+
+function cvsToOrder(d) {
+  return {
+    orderId: d.number,
+    orderDate: fmtDate(new Date(d.date)),   // UTC; show the local date like the receipt
+    orderTotal: parseFloat(d.total),         // what was charged
+    storeLocation: { storeName: d.type === 'STORE' ? `CVS #${d.storeId}` : 'CVS online', city: '', state: d.state },
+    items: d.items.map(i => {
+      const q = Number(i.qty) || 1, size = parseFloat(i.size), uom = String(i.uom || '').toUpperCase();
+      const sized = size > 0 && uom && uom !== 'EACH';
+      // CVS names often carry the size already ("..., 1.89 OZ"); add it when they don't
+      const name = sized && !String(i.name).includes(String(size)) ? `${i.name}, ${size} ${uom.toLowerCase()}` : i.name;
+      // Liquids come as "OZ" too ("... 4 Fl Oz Bottle"); leave those to the name, which says fl oz
+      const weight = sized && (uom === 'OZ' || uom === 'LB') && !/\bfl\.?\s*oz\b/i.test(i.name) ?`${+(size * q).toFixed(3)} ${uom.toLowerCase()}` : '';
+      return { productName: name, quantity: q, price: `$${parseFloat(i.price).toFixed(2)}`, weight };
+    }),
+  };
+}
+
+// Runs in the Walgreens tab (MAIN world). List: JSON API with the page's CSRF token. Detail: the
+// receipt page's HTML carries the receipt as window.__APP_INITIAL_STATE__ (there's no JSON API).
+// -1 = not on walgreens.com, -2 = no CSRF token on this page.
+async function walgreensFetch(kind, arg) {
+  if (location.hostname !== 'www.walgreens.com') return { status: -1 };
+  try {
+    if (kind === 'list') {
+      const token = document.querySelector('meta[name="_csrf"]')?.content;
+      const header = document.querySelector('meta[name="_csrfHeader"]')?.content || 'X-XSRF-TOKEN';
+      if (!token) return { status: -2 };
+      const ago = years => { const t = new Date(); t.setFullYear(t.getFullYear() - years);
+        return { day: String(t.getDate()).padStart(2, '0'), month: String(t.getMonth() + 1).padStart(2, '0'), year: t.getFullYear() }; };
+      const body = { filter: { type: ['ALL'], fromDate: ago(2), toDate: ago(0), filterType: 'INSTORE', tab: 'ONLINE', p: arg, s: 100,
+        sortColumn: 'purchaseDate', sortType: 'DESC' } };
+      const r = await fetch('/orderhistory/v1/orders/search', { method: 'POST', body: JSON.stringify(body),
+        headers: { accept: 'application/json, text/plain, */*', 'content-type': 'application/json; charset=utf-8', [header]: token } });
+      if (!r.ok) return { status: r.status };
+      const j = await r.json();
+      if (j.callStatus !== 'SUCCESS') return { status: 0 };
+      return { status: 200, count: j.ordersCount, orders: (j.orders || []).filter(o => o.orderType === 'store').map(o => ({
+        id: o.purchaseTranID, y: o.purchaseDate.year, m: o.purchaseDate.month, d: o.purchaseDate.day, total: o.priceInfo && o.priceInfo.total, store: o.storeDescription })) };
+    }
+    const [id, date] = String(arg).split('~');
+    const [y, m, d] = date.split('-');
+    const r = await fetch(`/orderhistory/order/details-ui?PurchaseTransID=${encodeURIComponent(id)}&ordertype=store&purchaseYear=${y}&purchaseMonth=${m}&purchaseDay=${d}`);
+    if (!r.ok) return { status: r.status };
+    const found = (await r.text()).match(/window\.__APP_INITIAL_STATE__\s*=\s*(\{[\s\S]*?\});\s*\n/);
+    const o = found && JSON.parse(found[1]).purchaseDetails?.order;
+    if (!o) return { status: 0 };
+    return { status: 200, order: { id: o.orderId || id, y, m, d, store: o.storeDescription || '', storeNumber: o.storeNumber,
+      total: o.priceInfo && o.priceInfo.orderTotal,
+      items: (o.items || []).map(i => ({ name: i.productInfo?.baseInfo?.displayName, qty: i.fulfillmentInfo?.quantityOrdered,
+        price: i.priceInfo?.rawTotalSalePrice, upc: i.upc })) } };
+  } catch (e) {
+    return { status: 0 };
+  }
+}
+
+function walgreensToOrder(d) {
+  // "Store #1234 - SPRINGFIELD, IL"
+  const loc = String(d.store).match(/-\s*([^,]+),\s*([A-Z]{2})\s*$/);
+  const city = loc ? loc[1].trim().toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) : '';
+  return {
+    orderId: d.id,
+    orderDate: fmtDate(new Date(+d.y, +d.m - 1, +d.d)),
+    orderTotal: parseFloat(d.total),
+    storeLocation: { storeName: `Walgreens #${d.storeNumber || ''}`.replace(/ #$/, ''), city, state: loc ? loc[2] : '' },
+    // Only items with a UPC, to keep prescription lines out of the file (not seen on a receipt yet;
+    // a prescription has no product UPC, so this is the safe side)
+    items: d.items.filter(i => i.upc && i.name).map(i => ({ productName: i.name, quantity: Number(i.qty) || 1,
+      price: `$${parseFloat(i.price).toFixed(2)}`, weight: '' })),
   };
 }
 

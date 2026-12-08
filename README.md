@@ -6,7 +6,7 @@ Open the exported file on https://receiptpulse.com/my-receipts/ to chart prices 
 
 ## Supported stores
 
-Walmart, Kroger, Tom Thumb and Albertsons, in the US.
+Walmart, Kroger, Tom Thumb, Albertsons, CVS and Walgreens, in the US.
 
 Your store isn't here? Many grocery chains show receipts on their website, and adding one is a self-contained change. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Regional banners of Albertsons and Kroger may be the quickest wins.
 
@@ -22,7 +22,7 @@ Your store isn't here? Many grocery chains show receipts on their website, and a
 
 The extension only talks to the store website you're signed in to. Receipts are saved to your computer as an Excel file. It keeps a little data in the browser's extension storage (which receipts you exported, the Walmart order list, Kroger receipts it has read) so later exports only fetch new receipts. Full policy: https://receiptpulse.com/privacy/
 
-ReceiptPulse is not affiliated with Walmart, Kroger, Albertsons, Tom Thumb or any other retailer.
+ReceiptPulse is not affiliated with Walmart, Kroger, Albertsons, Tom Thumb, CVS, Walgreens or any other retailer.
 
 ## License
 

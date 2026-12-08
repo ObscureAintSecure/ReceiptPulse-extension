@@ -89,10 +89,18 @@ async function init() {
   const store = !tab.url ? null
     : /^https:\/\/www\.walmart\.com\//.test(tab.url) ? 'walmart'
     : /^https:\/\/www\.(tomthumb|albertsons)\.com\//.test(tab.url) ? 'tomthumb'
-    : /^https:\/\/www\.kroger\.com\//.test(tab.url) ? 'kroger' : null;
+    : /^https:\/\/www\.kroger\.com\//.test(tab.url) ? 'kroger'
+    : /^https:\/\/www\.cvs\.com\//.test(tab.url) ? 'cvs'
+    : /^https:\/\/www\.walgreens\.com\//.test(tab.url) ? 'walgreens' : null;
   if (store) {
     showPanel('tomThumbPanel');
-    setStoreTitle({ walmart: 'Walmart', kroger: 'Kroger' }[store] || 'Tom Thumb & Albertsons');
+    setStoreTitle({ walmart: 'Walmart', kroger: 'Kroger', cvs: 'CVS', walgreens: 'Walgreens' }[store] || 'Tom Thumb & Albertsons');
+    if (store === 'cvs') {
+      elements.ttIntro.textContent = 'Export your CVS in-store receipts (about the last 18 months) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+    }
+    if (store === 'walgreens') {
+      elements.ttIntro.textContent = 'Export your Walgreens in-store receipts (about the last two years, myWalgreens members) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+    }
     if (store === 'walmart') {
       elements.ttIntro.textContent = 'Export your Walmart in-store and online orders to Excel. ReceiptPulse reads your order list and each selected order in a background tab; the first list read takes a few minutes, after that only new orders.';
     }
