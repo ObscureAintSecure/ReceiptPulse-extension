@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ReceiptPulse",
   "version": "1.6.2",
-  "description": "Save your store receipts to Excel, one row per item, and see what you paid over time. Share prices on ReceiptPulse.com.",
+  "description": "Save your store receipts to Excel, one row per item. View your price history and share prices on ReceiptPulse.com.",
   "permissions": ["storage", "scripting", "downloads", "notifications"],
   "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*", "https://www.cvs.com/*", "https://www.walgreens.com/*"],
   "background": {
