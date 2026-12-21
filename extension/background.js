@@ -562,6 +562,7 @@ const STORES = {
   kroger: { label: 'Kroger', file: 'ReceiptPulse_Kroger_Receipts.xlsx' },
   cvs: { label: 'CVS', file: 'ReceiptPulse_CVS_Receipts.xlsx' },
   walgreens: { label: 'Walgreens', file: 'ReceiptPulse_Walgreens_Receipts.xlsx' },
+  target: { label: 'Target', file: 'ReceiptPulse_Target_Receipts.xlsx' },
 };
 // One job per store, so different stores can export at the same time (each in its own tab)
 const storeExports = {};
@@ -591,6 +592,7 @@ async function fetchStoreList(store, tabId, job) {
   if (store === 'walmart') return listWalmart(job);
   if (store === 'cvs') return listCvs(tabId);
   if (store === 'walgreens') return listWalgreens(tabId);
+  if (store === 'target') return listTarget(tabId);
   if (store === 'kroger') {
     const receipts = [];
     for (let page = 1; page < 50; page++) {
@@ -632,7 +634,7 @@ async function startStoreExport(store, tabId, keys) {
   try {
     const { receipts, listed } = store === 'kroger' ? await collectKroger(tabId, job, keys)
       : store === 'walmart' ? await collectWalmart(job, keys)
-      : store === 'cvs' || store === 'walgreens' ? await collectPaced(store, tabId, job, keys)
+      : store === 'cvs' || store === 'walgreens' || store === 'target' ? await collectPaced(store, tabId, job, keys)
       : await collectAlbertsons(tabId, job, keys);
     if (job.cancelled) throw new Error('cancelled');
     job.progress = `Building Excel file (${receipts.length} receipts)...`;
@@ -901,14 +903,15 @@ async function listWalgreens(tabId) {
 }
 
 async function collectPaced(store, tabId, job, keys) {
-  const [fetcher, toOrder] = store === 'cvs' ? [cvsFetch, cvsToOrder] : [walgreensFetch, walgreensToOrder];
+  const [fetcher, toOrder] = store === 'cvs' ? [cvsFetch, cvsToOrder] : store === 'target' ? [targetFetch, targetToOrder]
+    : [walgreensFetch, walgreensToOrder];
   const receipts = [];
   let failedInARow = 0, rxOnly = 0;
   for (let i = 0; i < keys.length; i++) {
     if (job.cancelled) throw new Error('cancelled');
     job.progress = `Fetching receipt ${i + 1} of ${keys.length}...`;
     const r = await runInTab(tabId, fetcher, ['detail', keys[i]], 'MAIN');
-    if (r.status === -2) throw new Error('Reload your CVS Purchases page, then start the export again.');
+    if (r.status === -2) throw new Error(`Reload your ${STORES[store].label} purchases page, then start the export again.`);
     let order = null;
     try { if (r.status === 200 && r.order) order = toOrder(r.order); } catch (e) { /* unexpected shape; counted as not loaded */ }
     if (order) {
@@ -921,7 +924,7 @@ async function collectPaced(store, tabId, job, keys) {
     }
     if (i < keys.length - 1) await sleep(2000);
   }
-  if (rxOnly) job.note = `${job.note ? job.note + ' ' : ''}${rxOnly} receipt${rxOnly > 1 ? 's' : ''} had only pharmacy items, which ReceiptPulse leaves out.`;
+  if (rxOnly) job.note = `${job.note ? job.note + ' ' : ''}${rxOnly} receipt${rxOnly > 1 ? 's' : ''} had only ${store === 'target' ? 'gift cards or pharmacy items' : 'pharmacy items'}, which ReceiptPulse leaves out.`;
   // CVS receipts carry only a store number. Look up each new store's city (public store info) and
   // remember it in rp_cvs_store_cities. CVS's bot protection allows about 3 lookups per page load,
   // then answers 403 until the page is reloaded, so on a 403 the CVS tab is reloaded once and the
@@ -1083,6 +1086,100 @@ function walgreensToOrder(d) {
     // a prescription has no product UPC, so this is the safe side). No regular price per line.
     items: d.items.filter(i => i.upc && i.name).map(i => ({ productName: i.name, quantity: Number(i.qty) || 1,
       price: `$${parseFloat(i.price).toFixed(2)}`, weight: '', upc: i.upc })),
+  };
+}
+
+/* ---------- Target ----------
+ * Store receipts and online orders come from api.target.com with the tab's cookies and the public
+ * API key Target's own pages send (window.__CONFIG__, the same for every visitor). Target runs bot
+ * protection, so requests run in the tab's MAIN world and are paced like CVS and Walgreens.
+ * Keys: "S~<store receipt id>" for in-store, "O~<order number>" for online. See docs/stores/target.md.
+ */
+async function listTarget(tabId) {
+  const out = [];
+  for (const type of ['STORE', 'ONLINE']) {
+    for (let page = 1; page <= 30; page++) {
+      const r = await runInTab(tabId, targetFetch, ['list', `${type}~${page}`], 'MAIN');
+      if (r.status === -2) throw new Error('Open your Target purchase history (Account, then Orders) and reload it, then open ReceiptPulse again.');
+      if (r.status === 401 || r.status === 403) throw new Error('Not signed in. Sign in to Target, then try again.');
+      if (r.status !== 200) throw new Error(`purchase list request failed (${r.status || 'network error'})`);
+      // Exchanges and canceled orders have no charge and no prices worth keeping
+      out.push(...r.orders.filter(o => o.total > 0 && o.kind !== 'EXCHANGE').map(o => ({ key: `${type === 'STORE' ? 'S' : 'O'}~${o.id}`,
+        date: fmtDate(new Date(o.date)), total: o.total, kind: type === 'STORE' ? 'In-store' : 'Online', store: o.city || undefined })));
+      if (page >= (r.pages || 0) || !r.orders.length) break;
+      await sleep(1500);
+    }
+  }
+  return out;
+}
+
+// Runs in the Target tab (MAIN world). Returns only the fields the export uses: no payment, address,
+// profile or gift-card fields, and never the download codes on digital items.
+// -1 = not on target.com, -2 = no API key on this page.
+async function targetFetch(kind, arg) {
+  if (!/(^|\.)target\.com$/.test(location.hostname)) return { status: -1 };
+  const key = (JSON.stringify(window.__CONFIG__ || {}).match(/"defaultServicesApiKey":"([0-9a-f]+)"/) || [])[1];
+  if (!key) return { status: -2 };
+  const get = url => fetch('https://api.target.com' + url, { credentials: 'include', headers: { accept: 'application/json', 'x-api-key': key } });
+  try {
+    if (kind === 'list') {
+      const [type, page] = String(arg).split('~');
+      const r = await get(type === 'STORE'
+        ? `/guest_order_aggregations/v1/order_history?page_number=${page}&page_size=10&order_purchase_type=STORE&pending_order=true&shipt_status=true`
+        : `/post_orders/v1/orders/history?page_number=${page}&page_size=10&order_purchase_type=ONLINE`);
+      if (!r.ok) return { status: r.status };
+      const j = await r.json();
+      return { status: 200, pages: j.total_pages, orders: (j.orders || []).map(o => ({ id: o.store_receipt_id || o.order_number,
+        kind: o.order_type, date: o.placed_date || o.order_date, total: Number(o.summary?.grand_total) || 0,
+        city: (o.address || []).find(a => a.type === 'STORE')?.city || '' })) };
+    }
+    const [type, id] = String(arg).split('~');
+    const r = await get(type === 'S' ? `/post_orders/v1/orders/${encodeURIComponent(id)}/store` : `/post_orders/v1/${encodeURIComponent(id)}`);
+    if (!r.ok) return { status: r.status };
+    const j = await r.json();
+    const store = (j.addresses || []).find(a => a.type === 'STORE' || (a.types || []).includes('STORE')) || {};
+    const packages = (j.packages || []).filter(p => !/CANCEL/i.test(p.grouping_metadata?.status || ''));
+    const lines = packages.flatMap(p => p.order_lines || []).map(l => ({ name: l.item?.description || '', qty: Number(l.quantity) || 0,
+      unit: Number(l.item?.unit_price), list: Number(l.item?.list_price), upc: l.item?.upc || '',
+      // Gift cards (their own line type, or regular lines under "Pre-Paid Cards") and pharmacy lines are left out
+      skip: /gift_?card|(^|_)rx(_|$)|pharm/i.test(l.line_type || '') || /PHARMACY/i.test(l.item?.product_classification?.product_type_name || '')
+        || /pre-?paid card/i.test(l.item?.product_classification?.merchandise_type_name || '') }));
+    // Weighed produce comes as quantity 1 at the per-lb price; the difference to the product total is the extra weight
+    const gap = Number(j.summary?.total_product_price) - lines.reduce((s, l) => s + l.qty * (l.unit || 0), 0);
+    return { status: 200, order: { type, id, date: j.order_date, total: j.summary?.grand_total, gap: Math.round(gap * 100) / 100,
+      city: store.city || '', state: store.state || '', storeId: type === 'S' ? String(j.store_id || '') : '',
+      pickup: type === 'O' && !!store.city, lines: lines.filter(l => !l.skip && l.qty > 0) } };
+  } catch (e) {
+    return { status: 0 };
+  }
+}
+
+function targetToOrder(d) {
+  const text = s => String(s).replace(/&#(\d+);/g, (m, n) => String.fromCharCode(n))
+    .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  const perLb = d.lines.filter(l => /price per lb/i.test(l.name) && l.qty === 1);
+  return {
+    orderId: d.id,
+    orderDate: fmtDate(new Date(d.date)),   // UTC; show the local date like the receipt
+    orderTotal: parseFloat(d.total),         // what was charged
+    storeLocation: { storeName: d.type === 'S' ? `Target #${d.storeId}` : d.pickup ? 'Target pickup' : 'Target online',
+      city: d.city, state: d.state },
+    storeNo: d.storeId,
+    partOfDay: d.type === 'S' ? partOfDay(d.date, d.state, true) : '',
+    items: d.lines.map(l => {
+      let q = l.qty, paid = l.unit * q, regular = l.list * q, weight = '';
+      // One weighed line: its weight is (gap + per-lb price) / per-lb price. With two or more the gap
+      // can't be split, so those keep the per-lb price and no weight.
+      if (perLb.length === 1 && perLb[0] === l && d.gap > 0.005 && l.unit > 0) {
+        q = Math.round((d.gap + l.unit) / l.unit * 100) / 100;
+        paid = l.unit + d.gap;
+        regular = l.list === l.unit ? paid : l.list * q;   // q is rounded, so don't let it make up a discount
+        weight = `${q} lb`;
+      }
+      return { productName: text(l.name), quantity: q, price: `$${paid.toFixed(2)}`, weight,
+        regularPrice: regular > 0 ? Math.round(regular * 100) / 100 : '', discount: regular > 0 ? Math.max(0, Math.round((regular - paid) * 100) / 100) : '',
+        upc: l.upc };
+    }),
   };
 }
 

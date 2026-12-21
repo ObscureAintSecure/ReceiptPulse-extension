@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "ReceiptPulse",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "Save in-store and online receipts to Excel with item and unit prices. See price changes and share what you paid on ReceiptPulse.com.",
   "permissions": ["storage", "scripting", "downloads", "notifications"],
-  "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*", "https://www.cvs.com/*", "https://www.walgreens.com/*"],
+  "host_permissions": ["https://www.walmart.com/*", "https://www.tomthumb.com/*", "https://www.albertsons.com/*","https://www.kroger.com/*", "https://www.cvs.com/*", "https://www.walgreens.com/*", "https://www.target.com/*"],
   "background": {
     "service_worker": "background.js"
   },

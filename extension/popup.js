@@ -91,15 +91,19 @@ async function init() {
     : /^https:\/\/www\.(tomthumb|albertsons)\.com\//.test(tab.url) ? 'tomthumb'
     : /^https:\/\/www\.kroger\.com\//.test(tab.url) ? 'kroger'
     : /^https:\/\/www\.cvs\.com\//.test(tab.url) ? 'cvs'
-    : /^https:\/\/www\.walgreens\.com\//.test(tab.url) ? 'walgreens' : null;
+    : /^https:\/\/www\.walgreens\.com\//.test(tab.url) ? 'walgreens'
+    : /^https:\/\/www\.target\.com\//.test(tab.url) ? 'target' : null;
   if (store) {
     showPanel('tomThumbPanel');
-    setStoreTitle({ walmart: 'Walmart', kroger: 'Kroger', cvs: 'CVS', walgreens: 'Walgreens' }[store] || 'Tom Thumb & Albertsons');
+    setStoreTitle({ walmart: 'Walmart', kroger: 'Kroger', cvs: 'CVS', walgreens: 'Walgreens', target: 'Target' }[store] || 'Tom Thumb & Albertsons');
     if (store === 'cvs') {
       elements.ttIntro.textContent = 'Export your CVS in-store receipts (about the last 18 months) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
     }
     if (store === 'walgreens') {
       elements.ttIntro.textContent = 'Export your Walgreens in-store receipts (about the last two years, myWalgreens members) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+    }
+    if (store === 'target') {
+      elements.ttIntro.textContent = 'Export your Target in-store receipts and online orders (about the last two years) to Excel. Gift cards and pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
     }
     if (store === 'walmart') {
       elements.ttIntro.textContent = 'Export your Walmart in-store and online orders to Excel. ReceiptPulse reads your order list and each selected order in a background tab; the first list read takes a few minutes, after that only new orders.';
