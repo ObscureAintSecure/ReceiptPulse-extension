@@ -1,6 +1,6 @@
 # Kroger: how purchase history and receipt details load on kroger.com
 
-Found by inspecting the signed-in page `https://www.kroger.com/mypurchases` (December 2026). Kroger's bot protection makes this the hard case; read it before you try a store with Akamai or similar protection.
+Found by inspecting the signed-in page `https://www.kroger.com/mypurchases` (December 2026). Kroger works differently from the other stores: the extension reads receipts as Kroger's own page loads them.
 
 ## Endpoints
 
@@ -21,12 +21,11 @@ Found by inspecting the signed-in page `https://www.kroger.com/mypurchases` (Dec
 
 Item `totalPricePaid` sums + `totalTax` == `costSummary.total` on almost every receipt; the exceptions have a receipt-level coupon or fee. Use `costSummary.total` as the order total.
 
-## Bot protection, and why the extension never requests details
+## How the extension reads receipts
 
-- The page's own detail requests carry an `Akamai-BM-Telemetry` header set by Kroger's app code. Requests without it get a small budget, then fail with `ERR_HTTP2_PROTOCOL_ERROR` ("Failed to fetch"). Pacing doesn't fix it.
-- The block is per browser session: a fresh page load lets Akamai's sensor (`/akam/13/...`) report again. Ad blockers that block that path make it worse.
-- So the extension records instead of requesting: `kroger_capture.js` (MAIN world, `document_start`) wraps `XMLHttpRequest`, and when Kroger's own page loads `/purchase-history/v2/details` with 200 it posts the response to `kroger_bridge.js` (isolated world), which forwards it to the service worker. Export opens each selected receipt's detail page in the Kroger tab, waits for the capture, then moves on.
-- The receipt list still uses a normal request in the MAIN world (the list endpoint isn't cut off).
+- The extension doesn't request receipt details itself. Export opens each selected receipt's page in the Kroger tab, and Kroger's page loads the receipt as usual.
+- `kroger_capture.js` reads that response in the page and passes it to `kroger_bridge.js`, which forwards it to the service worker. Then the export moves on to the next receipt.
+- The receipt list is a normal request from the signed-in page.
 
 ## Other banners (not tested)
 

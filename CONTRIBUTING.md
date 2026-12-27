@@ -28,7 +28,7 @@ Sign in, open your purchase history, and watch the browser's Network tab (filter
 - the fields for date, store name and city/state, order total, and per item: name, quantity, line price, size, and weight for weighed items or fuel;
 - how much history the site keeps, and whether fast requests get blocked.
 
-Put it in `docs/stores/<store>.md`. [docs/stores/albertsons.md](docs/stores/albertsons.md) is the model write-up. [docs/stores/kroger.md](docs/stores/kroger.md) shows what to do when bot protection blocks direct requests. Leave your own store numbers, addresses and receipt counts out of it.
+Put it in `docs/stores/<store>.md`. [docs/stores/albertsons.md](docs/stores/albertsons.md) is the model write-up. [docs/stores/kroger.md](docs/stores/kroger.md) shows how to read receipts as the store's own page loads them. Leave your own store numbers, addresses and receipt counts out of it.
 
 ### 2. Is it a banner of a store we already support?
 
