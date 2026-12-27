@@ -392,6 +392,30 @@ input[type="checkbox"] { accent-color: var(--ink); }
 
 .progress-area:has(#ttStatus:empty) { display: none; }
 
+/* Reading a store's receipt list: a moving bar, since the number of pages isn't known */
+.list-loading strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.loading-bar {
+  position: relative;
+  height: 8px;
+  margin: 8px 0;
+  overflow: hidden;
+  background: var(--line);
+  border-radius: 2px;
+}
+.loading-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 35%;
+  background: var(--tag);
+  border-inline: 1.5px solid var(--ink);
+  animation: loading-slide 1.6s ease-in-out infinite alternate;
+}
+@keyframes loading-slide { to { transform: translateX(186%); } }
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar::after { animation-duration: 6s; }
+}
+
 .store-buttons .btn-success {
   flex: 1;
   width: auto;

@@ -554,7 +554,8 @@ function handlePageCollected(request, sendResponse) {
  * it, and shows a notification, so the user can switch tabs or close the popup while it runs.
  * How each site works: docs/stores/albertsons.md and docs/stores/kroger.md.
  */
-importScripts('exceljs.bare.min.js', 'excel_export.js');
+// Firefox has no extension service workers: its manifest loads these files before this one (scripts/build.py)
+if (typeof importScripts === 'function') importScripts('exceljs.bare.min.js', 'excel_export.js');
 
 const STORES = {
   walmart: { label: 'Walmart', file: 'ReceiptPulse_Walmart_Receipts.xlsx' },
@@ -567,6 +568,9 @@ const STORES = {
 // One job per store, so different stores can export at the same time (each in its own tab)
 const storeExports = {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// The browser stops an idle background script after ~30 s, even while it waits on a slow store request, and
+// the job is lost. An extension API call every 10 s keeps it running; clearInterval when the job ends.
+const stayAwake = () => setInterval(() => chrome.runtime.getPlatformInfo(), 10000);
 
 /* Receipt list for the popup's checkboxes. Listing is cheap (Kroger: 2 requests, Albertsons: 1)
  * and Kroger's blocks hit the per-receipt endpoint, not the list. Cached 10 minutes so reopening
@@ -576,12 +580,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const listJobs = {};
 async function storeList(store, tabId, refresh) {
   const j = listJobs[store];
-  if (j && j.running) return { loading: true, progress: j.progress };
+  if (j && j.running) return { loading: true, progress: j.progress, detail: j.detail };
   if (j && j.error) { delete listJobs[store]; return { error: j.error }; }
   if (j && !refresh && Date.now() - j.at < 10 * 60 * 1000) return { receipts: await withExported(store, j.receipts) };
   const job = listJobs[store] = { running: true, progress: 'Loading receipts...' };
   (async () => {
+    const awake = stayAwake();
     try { job.receipts = await fetchStoreList(store, tabId, job); } catch (e) { job.error = e.message; }
+    clearInterval(awake);
     job.at = Date.now();
     job.running = false;
   })();
@@ -631,6 +637,7 @@ async function startStoreExport(store, tabId, keys) {
   const cfg = STORES[store];
   if (!cfg || !keys?.length || storeExports[store]?.running) return;
   const job = storeExports[store] = { running: true, progress: 'Starting export...', result: '', cancelled: false, loadedKeys: [] };
+  const awake = stayAwake();
   try {
     const { receipts, listed } = store === 'kroger' ? await collectKroger(tabId, job, keys)
       : store === 'walmart' ? await collectWalmart(job, keys)
@@ -641,7 +648,7 @@ async function startStoreExport(store, tabId, keys) {
     const orders = (store === 'tomthumb' ? receipts.map(tomThumbToOrder) : receipts)   // the other stores come back as orders already
       .sort((a, b) => new Date(b.orderDate) - new Date(a.orderDate));
     const buffer = await buildCombinedWorkbook(orders);
-    await chrome.downloads.download({ url: xlsxDataUrl(buffer), filename: cfg.file });
+    await chrome.downloads.download({ url: xlsxUrl(buffer), filename: cfg.file });
     await markExported(store, job.loadedKeys);
     const items = orders.reduce((n, o) => n + o.items.length, 0);
     job.result = `Done: ${orders.length} receipts, ${items} items. Saved ${cfg.file} to Downloads.` +
@@ -652,6 +659,7 @@ async function startStoreExport(store, tabId, keys) {
     job.result = job.cancelled ? 'Export cancelled.' : 'Export failed: ' + e.message;
     if (!job.cancelled) notify(`${cfg.label} export failed`, e.message);
   }
+  clearInterval(awake);
   job.running = false;
 }
 
@@ -659,8 +667,14 @@ function notify(title, message) {
   chrome.notifications.create({ type: 'basic', iconUrl: 'images/icon128.png', title, message });
 }
 
-// Service workers have no URL.createObjectURL, so download from a data: URL
-function xlsxDataUrl(buffer) {
+// Chrome's service worker has no URL.createObjectURL, so it downloads from a data: URL. Firefox refuses
+// data: URLs in downloads, but its background page can make a blob: URL.
+function xlsxUrl(buffer) {
+  if (typeof URL.createObjectURL === 'function') {
+    const url = URL.createObjectURL(new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return url;
+  }
   const u8 = new Uint8Array(buffer);
   let s = '';
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
@@ -1201,8 +1215,10 @@ async function listWalmart(job) {
     await waitForTabComplete(tab.id, 30000);
     await sleep(2000);
     for (let page = 1; page < 200; page++) {
-      job.progress = complete ? 'Checking for new Walmart orders...'
-        : `Reading your Walmart order list, page ${page} (first time only; you can close this popup)...`;
+      const reached = [...fresh].reverse().map(o => o.date.match(/^([A-Z][a-z]{2})[a-z]*\.? \d+,? (\d{4})$/)).find(Boolean);
+      job.progress = `Reading page ${page}` + (fresh.length ? `: ${fresh.length} receipt${fresh.length === 1 ? '' : 's'} found` +
+        (reached ? `, back to ${reached[1]} ${reached[2]}` : '') : '');
+      job.detail = complete ? 'Checking for new receipts.' : 'The first read-through can take a few minutes. It keeps going if you close this popup.';
       let res = null;
       for (let attempt = 0; attempt < 3 && !(res && res.orders); attempt++) {
         if (attempt) await sleep(2000);
@@ -1241,7 +1257,7 @@ async function collectWalmart(job, keys) {
   try {
     for (let i = 0; i < keys.length; i++) {
       if (job.cancelled) throw new Error('cancelled');
-      job.progress = `Reading order ${i + 1} of ${keys.length} in a background tab...`;
+      job.progress = `Reading receipt ${i + 1} of ${keys.length} in a background tab...`;
       const id = keys[i];
       try {
         await chrome.tabs.update(tab.id, { url: `https://www.walmart.com/orders/${id}${id.length >= 20 ? '?storePurchase=true' : ''}` });

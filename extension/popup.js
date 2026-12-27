@@ -97,16 +97,16 @@ async function init() {
     showPanel('tomThumbPanel');
     setStoreTitle({ walmart: 'Walmart', kroger: 'Kroger', cvs: 'CVS', walgreens: 'Walgreens', target: 'Target' }[store] || 'Tom Thumb & Albertsons');
     if (store === 'cvs') {
-      elements.ttIntro.textContent = 'Export your CVS in-store receipts (about the last 18 months) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+      elements.ttIntro.textContent = 'Export your CVS in-store receipts (about the last 18 months) to Excel. Pharmacy items are left out. Keep this tab open. Each receipt takes a couple of seconds.';
     }
     if (store === 'walgreens') {
-      elements.ttIntro.textContent = 'Export your Walgreens in-store receipts (about the last two years, myWalgreens members) to Excel. Pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+      elements.ttIntro.textContent = 'Export your Walgreens in-store receipts (about the last two years, myWalgreens members) to Excel. Pharmacy items are left out. Keep this tab open. Each receipt takes a couple of seconds.';
     }
     if (store === 'target') {
-      elements.ttIntro.textContent = 'Export your Target in-store receipts and online orders (about the last two years) to Excel. Gift cards and pharmacy items are left out. Keep this tab open; each receipt takes a couple of seconds.';
+      elements.ttIntro.textContent = 'Export your Target in-store and online receipts (about the last two years) to Excel. Gift cards and pharmacy items are left out. Keep this tab open. Each receipt takes a couple of seconds.';
     }
     if (store === 'walmart') {
-      elements.ttIntro.textContent = 'Export your Walmart in-store and online orders to Excel. ReceiptPulse reads your order list and each selected order in a background tab; the first list read takes a few minutes, after that only new orders.';
+      elements.ttIntro.textContent = 'Export your Walmart in-store and online receipts to Excel. ReceiptPulse reads your purchase history in a background tab to find all the receipts. The first read-through can take a few minutes. After that only new receipts are read. Then you can export any selected receipt.';
     }
     if (store === 'kroger') {
       elements.ttIntro.textContent = 'Export your Kroger in-store and fuel receipts (about the last two years) to Excel. The extension opens each selected receipt in this tab, a few seconds each, and saves it. Receipts you open yourself are saved too.';
@@ -500,13 +500,22 @@ function displayOrders() {
     const isInStore = order.isInStore || order.orderId.length >= 20;
 
     item.innerHTML = `
-      <input type="checkbox" id="order-${index}" value="${order.orderId}">
+      <input type="checkbox">
       <div class="order-item-info">
-        <div class="order-item-date">${order.orderDate || 'Order'}</div>
-        <div class="order-item-type">${order.orderType || (isInStore ? 'In-store' : 'Online')}</div>
+        <div class="order-item-date"></div>
+        <div class="order-item-type"></div>
       </div>
-      <span class="order-item-badge ${isInStore ? 'in-store' : ''}">${isInStore ? 'Store' : 'Online'}</span>
+      <span class="order-item-badge"></span>
     `;
+    // Text read from the store's page goes in as text, never as HTML
+    const box = item.querySelector('input');
+    box.id = `order-${index}`;
+    box.value = order.orderId;
+    item.querySelector('.order-item-date').textContent = order.orderDate || 'Order';
+    item.querySelector('.order-item-type').textContent = order.orderType || (isInStore ? 'In-store' : 'Online');
+    const badge = item.querySelector('.order-item-badge');
+    badge.classList.toggle('in-store', isInStore);
+    badge.textContent = isInStore ? 'Store' : 'Online';
 
     // Click on item toggles checkbox
     item.addEventListener('click', (e) => {
@@ -799,12 +808,22 @@ function setupStoreList(store, tabId) {
   loadStoreList();
 }
 
+// Built once, then only its text changes: rebuilding it on every check made the popup flicker
+function showListLoading(text, detail = '') {
+  let box = elements.ttList.querySelector('.list-loading');
+  if (!box) {
+    elements.ttList.innerHTML = '<div class="list-note list-loading"><strong></strong><div class="loading-bar"></div><span></span></div>';
+    box = elements.ttList.firstChild;
+  } else if (text === 'Loading receipts...') return;   // a repeat check; keep the current page and counts
+  box.querySelector('strong').textContent = text;
+  box.querySelector('span').textContent = detail;
+}
+
 function loadStoreList() {
-  if (!elements.ttList.querySelector('.order-item')) elements.ttList.innerHTML = '<div class="list-note">Loading receipts...</div>';
+  if (!elements.ttList.querySelector('.order-item')) showListLoading('Loading receipts...');
   chrome.runtime.sendMessage({ action: 'storeList', store: storeCtx.store, tabId: storeCtx.tabId }, res => {
     if (res && res.loading) {   // the list is still being read in the background; check again shortly
-      const note = elements.ttList.querySelector('.list-note');
-      if (note) note.textContent = res.progress;
+      if (!elements.ttList.querySelector('.order-item')) showListLoading(res.progress, res.detail);
       setTimeout(loadStoreList, 1000);
       return;
     }

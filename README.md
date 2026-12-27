@@ -1,6 +1,6 @@
 # ReceiptPulse extension
 
-A Chrome extension that exports your receipts from a store's website to an Excel file, one row per item. It runs in your browser, uses your own signed-in session, and sends nothing to ReceiptPulse.
+A Chrome and Firefox extension that exports your receipts from a store's website to an Excel file, one row per item. It runs in your browser, uses your own signed-in session, and sends nothing to ReceiptPulse.
 
 Open the exported file on https://receiptpulse.com/my-receipts/ to chart prices over time and compare stores. The file is read in your browser, never uploaded.
 
@@ -15,6 +15,8 @@ Your store isn't here? Many grocery chains show receipts on their website, and a
 | Path | What |
 |---|---|
 | `extension/` | The extension (Manifest V3). Load it unpacked to develop. |
+| `scripts/build.py` | Builds the Chrome and Firefox packages into `dist/`. |
+| `firefox/` | The official ExcelJS 4.4.0 file the Firefox package uses. |
 | `docs/stores/` | How each supported store's website loads receipts. |
 | `assets/` | Source logo and icon art. `extension/generate_icons.py` builds the toolbar icons from it. |
 
