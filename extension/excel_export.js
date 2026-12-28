@@ -43,6 +43,42 @@ function parseOrderDate(dateStr) {
 }
 
 /**
+ * Size of a multipack whose name gives the size of one container: "12 fl oz, 12 Pack Cans" is 12 x 12 fl oz.
+ * Names like "15 oz, 8 Count" (a total) and "4.5 oz 4 Pack" (each) look the same, so this only answers when
+ * the wording settles it, and returns null otherwise.
+ */
+function extractMultipackSize(productName) {
+  const name = productName.replace(/[\u200b\u00a0]|&nbsp;/g, ' ');
+  // One size, one count. Two different counts ("30 Count, 2 Pack") don't say which one to multiply by.
+  const sizeMatch = name.match(/(?<![\d.]|\d\/)(\d*\.?\d+)\s*(fl\.?\s*oz|fluid\s*ounces?|oz|ounces?)\b\.?/i);
+  const counts = new Set([
+    ...name.matchAll(/(?<![\d.-])(\d+)[\s-]*(?:pk|packs?|ct|count|bottles|cans|tubes)\b(?!\s*per\b)/gi),
+    ...name.matchAll(/\bpack of (\d+)\b/gi),
+  ].map(m => parseInt(m[1], 10)));
+  if (!sizeMatch || counts.size !== 1) return null;
+
+  const [sizeText, number, unitText] = sizeMatch;
+  const each = parseFloat(number), count = [...counts][0];
+  const unit = /^fl/i.test(unitText) ? 'fl oz' : 'oz';
+  // Above about a liter the size is more likely the whole pack
+  if (!(count > 1) || !(each > 0 && each <= 34)) return null;
+
+  const after = name.slice(sizeMatch.index + sizeText.length);
+  const perContainer =
+    // "4.23oz X 4 Count"
+    /^\s*x\s*\d+\s*(?:pk|pack|ct|count)\b/i.test(after) ||
+    // "2 ct / 8 oz each", "0.5 Ounces Each Tube, 4 Tubes"
+    (/^\s*each\b/i.test(after) && (/\/\s*$/.test(name.slice(0, sizeMatch.index)) || /^\s*each tube, \d+ tubes\b/i.test(after))) ||
+    // "5.3 oz Cups, 4 Count", "12 oz Aluminum Can (2 Pack)". Not empty cups, where the size is what they hold.
+    (/^\s*(?:[a-z]+\s+)?(?:cans?|bottles|cups|cartons|pouches|bags)\b/i.test(after) && !/\b(?:paper|plastic|foam|disposable)\s+cups\b/i.test(name)) ||
+    // "11 oz, 4 pack Cans"
+    /\d[\s-]*(?:pk|pack|ct|count)\s+cans\b/i.test(after) ||
+    // Drinks: "Cola Bottles, 16.9 fl oz, 6 Pack", "24 bottles / 16.9 fl oz". 16.9 fl oz is one half-liter bottle.
+    (unit === 'fl oz' && (/\b(?:cans|bottles)\b/i.test(name) || each === 16.9));
+  return perContainer ? { size: `${count} x ${each} ${unit}`, value: count * each, unit } : null;
+}
+
+/**
  * Extract size/quantity information from product name
  * Returns an object with { size: string, value: number, unit: string } or null if not found
  */
@@ -63,15 +99,9 @@ function extractSizeFromProductName(productName) {
     }
   }
 
-  // Multipack where the size is per container: "32pk/16.9 fl oz Bottles" is 32 x 16.9 fl oz. The container
-  // word is required, because without it the number after the slash is usually the total ("4pk/1lb", "3ct/22oz").
-  const eachMatch = productName.match(/\b(\d+)\s*(?:pk|pack)\s*\/\s*(\d*\.?\d+)\s*fl\.?\s*oz\s+(?:bottles?|cans?|cartons?|pouches|pouch)\b/i);
-  if (eachMatch) {
-    const packs = parseInt(eachMatch[1], 10), each = parseFloat(eachMatch[2]);
-    if (packs > 0 && each > 0) {
-      return { size: `${packs} x ${each} fl oz`, value: packs * each, unit: 'fl oz' };
-    }
-  }
+  // Multipacks where the name says the size is per bottle, can or cup
+  const multipack = extractMultipackSize(productName);
+  if (multipack) return multipack;
 
   // Packs and a total count: "4pk/496ct" is 496 in all, not 4
   const packCountMatch = productName.match(/\b\d+\s*(?:pk|pack)\s*\/\s*(\d+)\s*(?:ct|count)\b/i);
