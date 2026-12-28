@@ -24,6 +24,7 @@ All requests go to `https://api.target.com` with the signed-in cookies (`credent
 - Price: `unit_price` x quantity. Regular price: `list_price` x quantity. Discount: the difference.
 - Basket-level promotions (`summary.adjustments`, for example buy one get one) and RedCard savings are not split over items, so on those receipts item prices add up to more than what was paid.
 - Weighed produce ("... - price per lb") comes as quantity 1 at the per-pound price, with no weight. When a receipt has exactly one such line, the difference between `total_product_price` and the item sum is its extra weight, so the export fills in the weight and the line total. With two or more, they keep the per-pound price and no weight.
+- Sizes come from the name. After a slash, Target usually gives the package total ("4pk/1lb", "3ct/22oz", "4pk/496ct"). Drinks with a container word are per container: "32pk/16.9 fl oz Bottles" is 32 x 16.9 fl oz. "20oz (1lb 4oz)" is read as 1.25 lb.
 - Gift cards, exchanges and canceled orders are left out. Prescription lines would be left out too (Target pharmacies are run by CVS and none were seen on Target receipts).
 - Digital items carry redeemable download codes in the order data. The extension reads only the item fields above and never those codes.
 - Store name is `Target #<store number>` with the store's city and state. Online orders are `Target pickup` (with the pickup store's city) or `Target online` (no city; the shipping address is never read).
