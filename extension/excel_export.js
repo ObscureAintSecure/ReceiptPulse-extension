@@ -63,6 +63,35 @@ function extractSizeFromProductName(productName) {
     }
   }
 
+  // Multipack where the size is per container: "32pk/16.9 fl oz Bottles" is 32 x 16.9 fl oz. The container
+  // word is required, because without it the number after the slash is usually the total ("4pk/1lb", "3ct/22oz").
+  const eachMatch = productName.match(/\b(\d+)\s*(?:pk|pack)\s*\/\s*(\d*\.?\d+)\s*fl\.?\s*oz\s+(?:bottles?|cans?|cartons?|pouches|pouch)\b/i);
+  if (eachMatch) {
+    const packs = parseInt(eachMatch[1], 10), each = parseFloat(eachMatch[2]);
+    if (packs > 0 && each > 0) {
+      return { size: `${packs} x ${each} fl oz`, value: packs * each, unit: 'fl oz' };
+    }
+  }
+
+  // Packs and a total count: "4pk/496ct" is 496 in all, not 4
+  const packCountMatch = productName.match(/\b\d+\s*(?:pk|pack)\s*\/\s*(\d+)\s*(?:ct|count)\b/i);
+  if (packCountMatch) {
+    const value = parseInt(packCountMatch[1], 10);
+    if (value > 0) {
+      return { size: `${value} ct`, value: value, unit: 'ct' };
+    }
+  }
+
+  // Pounds and ounces together: "20oz (1lb 4oz)" is 1.25 lb, not 1 lb
+  const lbOzMatch = productName.match(/\b(\d+)\s*(?:lbs?|pounds?)\.?\s*(\d*\.?\d+)\s*(?:oz|ounces?)\b/i);
+  if (lbOzMatch) {
+    const oz = parseFloat(lbOzMatch[2]);
+    const value = parseInt(lbOzMatch[1], 10) + oz / 16;
+    if (value > 0 && oz < 16) {
+      return { size: `${Math.round(value * 1000) / 1000} lb`, value: value, unit: 'lb' };
+    }
+  }
+
   // Numbers may start with a dot (".7 oz"); "\d+\.?\d*" read those as 7 oz, so unit prices came out 10x low.
   // Gallon pattern (e.g., "1 gallon", "0.5 gallon")
   const gallonMatch = productName.match(/(\d*\.?\d+)\s*gal(?:lon)?s?\b/i);
