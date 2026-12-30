@@ -248,10 +248,10 @@ function extractSizeFromProductName(productName) {
 }
 
 /**
- * Calculate unit price based on price, quantity, weight, and product name
+ * Unit price from the weight on the receipt, or else the size in the product name
  * Returns an object with { value: number, unit: string, size: string }
  */
-function calculateUnitPrice(price, quantity, weight, productName) {
+function unitPriceFromSize(price, quantity, weight, productName) {
   // Parse the price value
   const priceValue = parseFloat((price || '').replace(/[^0-9.]/g, '')) || 0;
 
@@ -301,6 +301,104 @@ function calculateUnitPrice(price, quantity, weight, productName) {
 
   // Single item or quantity = 1, unit price is same as price
   return { value: priceValue, unit: 'ea', size: '' };
+}
+
+// "2 Gallon Blue Pail" is an empty pail. "Ice Cream Pail, 1 gal" is a gallon of ice cream.
+const EMPTY_PAIL = /gal(?:lons?)?\s+(?:(?:black|white|red|blue|green|yellow|orange|pink|purple|gray|grey|clear|plastic|metal|steel|galvanized|empty|utility|cleaning|mop)\s+)*(?:pail|bucket)s?\b/;
+const PAIL_CONTENTS = /\b(?:ice cream|sherbet|pickles?|icing|frosting|syrup|honey|sauce|oil|paint|stain|sealer|cleaner|detergent|soap|chlorine)\b/;
+
+/**
+ * Unit price for sizes that aren't the amount bought. The first size in a name can be what a bag or tumbler holds, what
+ * a hook carries, or the most a tray of meat may weigh. Returns { value, unit, size } to use instead: per bag, bowl, cup or
+ * sheet when the name has the count, otherwise the price of one package. Returns null when the unit is fine.
+ * receiptpulse.com applies the same rules to shared prices (betterUnit), so change both together.
+ */
+function unitWhenSizeIsNotAmount(price, quantity, productName, read) {
+  const n = String(productName || '').toLowerCase().replace(/\u2019/g, "'");
+  const q = quantity == null || quantity === '' ? 1 : Number(quantity);
+  // A fractional quantity was weighed at the store, and that weight is what was bought
+  if (!(price > 0) || !(read.value > 0) || !Number.isInteger(q)) return null;
+  const packs = q > 1 ? q : 1;
+
+  const per = (unit, amount) => ({
+    value: price / packs / amount,
+    unit,
+    size: unit === 'ea' ? '' : `${amount} ${unit}${/^(?:sheet|bag|bowl|cup)$/.test(unit) && amount > 1 ? 's' : ''}`,
+  });
+  const each = () => per('ea', 1);
+  // Whether the unit price was made with this size
+  const wasRead = size => [price, price / packs].some(p => Math.abs(p / read.value - size) < size * 0.01);
+  const num = re => { const m = n.match(re); return m ? +m[1] : null; };
+  const count = num(/(\d+)\s*-?\s*(?:ct|count|pk|pack|bags|bowls|cups)\b/);
+
+  // Rolls: the sheets of all rolls, not of one
+  if (read.unit === 'sheet') {
+    if (/stapler/.test(n)) return each();
+    const rolls = num(/(\d+)\s+(?:\w+\s+){0,2}rolls\b/), perRoll = num(/(\d+)\s*sheets per roll/);
+    return rolls > 1 && perRoll ? per('sheet', rolls * perRoll) : null;
+  }
+
+  // Toy and candy eggs
+  if (read.unit === 'egg') {
+    if (/plastic/.test(n)) return count ? per('ct', count) : each();
+    const oz = num(/(\d*\.?\d+)\s*oz\b/);
+    return oz && /cand|chocolate/.test(n) ? per('oz', oz) : null;
+  }
+
+  if (!['gal', 'fl oz', 'oz', 'lb'].includes(read.unit)) return null;
+
+  // "Assembled weight .3 lbs" is the item with its packaging. "Net weight 12 oz" is what's inside.
+  if (/\bassembled weight \.?\d/.test(n)) {
+    const flOz = num(/(\d*\.?\d+)\s*fl/);
+    return flOz ? per('fl oz', flOz) : each();
+  }
+
+  // Under one ounce with a count: "Bars .5 oz, 12 Count" is 12 bars, and "5-.67 fl oz" is 5 refills
+  const small = n.match(/(?:^|[^\d.])(?:(\d+)-)?(\.\d+)\s*(?:fl\.?\s*oz|oz)\b/);
+  if (small && wasRead(+small[2])) {
+    const pieces = +small[1] || count || 1;
+    return pieces > 1 ? per(read.unit, +(pieces * small[2]).toFixed(4)) : null;
+  }
+
+  if (read.unit === 'gal' && /\bbags?\b/.test(n)) return count ? per('bag', count) : each();
+
+  // Paper: 20 lb is its weight class
+  if (/\breams?\b|\b(?:copy|color|printer|bright) paper\b/.test(n)) {
+    const sheets = num(/(\d+)\s*sheets/);
+    return sheets ? per('sheet', sheets) : each();
+  }
+
+  // Empty bowls and cups, not cups of food
+  if (/\b(?:disposable|paper|plastic|foam|ultra strong)\b/.test(n) && /\b(?:bowls|cups)\b/.test(n) && count
+      && !/applesauce|yogurt|pudding|gelatin|fruit|soup|noodle/.test(n)) {
+    return per(/\bbowls\b/.test(n) ? 'bowl' : 'cup', count);
+  }
+
+  // "1.0 - 1.8 lb" is what the package may weigh. The receipt doesn't say what it did weigh.
+  const most = read.unit === 'lb' ? num(/\d\s*-\s*(\d*\.?\d+)\s*lbs?\b/) : null;
+  if (most && wasRead(most)) return each();
+
+  // "Holds 5 lb" and "up to 220 lb" aren't its weight
+  if (/\b(?:holds?|supports?|up to)\s(?:[\d&. ]|to )*\d+\s*(?:lbs?|pounds?|oz|gal)/.test(n) || /\bcapacity\b/.test(n)) return each();
+
+  // Things that hold something, and things with a weight that aren't sold by it
+  if (/\b(?:tumblers?|sippy cups?|sip bottle|trash cans?|(?:stacking|storage) bins?|urinals?|travel (?:tubes?|jars?)|(?:storage|snack|bento) containers?|blenders?|dumbbells?|kettlebells?|scooters?|life jackets?|food scale|(?:flood|projection) light)\b/.test(n)
+      || (/\bwater bottle\b/.test(n) && /\b(?:stainless|straw|lid|insulated|reusable)\b/.test(n))
+      || (read.unit === 'gal' && EMPTY_PAIL.test(n) && !PAIL_CONTENTS.test(n))
+      || /\b(?:plastic|empty|wide mouth)\b.*\bspray bottle\b/.test(n)) {
+    return count > 1 ? per('ct', count) : each();
+  }
+  return null;
+}
+
+/**
+ * Calculate unit price based on price, quantity, weight, and product name
+ * Returns an object with { value: number, unit: string, size: string }
+ */
+function calculateUnitPrice(price, quantity, weight, productName) {
+  const read = unitPriceFromSize(price, quantity, weight, productName);
+  const priceValue = parseFloat((price || '').replace(/[^0-9.]/g, '')) || 0;
+  return unitWhenSizeIsNotAmount(priceValue, quantity, productName, read) || read;
 }
 
 // Store time zone by state, for receipts that give the time in UTC. States split across two zones
