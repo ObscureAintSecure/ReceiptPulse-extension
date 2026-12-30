@@ -70,7 +70,7 @@ function extractMultipackSize(productName) {
     // "2 ct / 8 oz each", "0.5 Ounces Each Tube, 4 Tubes"
     (/^\s*each\b/i.test(after) && (/\/\s*$/.test(name.slice(0, sizeMatch.index)) || /^\s*each tube, \d+ tubes\b/i.test(after))) ||
     // "5.3 oz Cups, 4 Count", "12 oz Aluminum Can (2 Pack)". Not empty cups, where the size is what they hold.
-    (/^\s*(?:[a-z]+\s+)?(?:cans?|bottles|cups|cartons|pouches|bags)\b/i.test(after) && !/\b(?:paper|plastic|foam|disposable)\s+cups\b/i.test(name)) ||
+    (/^\s*(?:[a-z]+\s+)?(?:cans?|bottles|cups|cartons|pouches|bags|packets)\b/i.test(after) && !/\b(?:paper|plastic|foam|disposable)\s+cups\b/i.test(name)) ||
     // "11 oz, 4 pack Cans"
     /\d[\s-]*(?:pk|pack|ct|count)\s+cans\b/i.test(after) ||
     // Drinks: "Cola Bottles, 16.9 fl oz, 6 Pack", "24 bottles / 16.9 fl oz". 16.9 fl oz is one half-liter bottle.
@@ -79,11 +79,69 @@ function extractMultipackSize(productName) {
 }
 
 /**
+ * Kroger ends names with "8 ct / 1.3 oz", where the size is one bar, or "8 ct / 16 oz", where it is the whole pack.
+ * Each entry is a kind of product and the lightest one piece can plausibly be. If sharing the size out over the
+ * count gives less than that, the size must be for one piece. Kinds not listed are left as they are: drink mix
+ * packets, tea bags, seasoning, gum and candy really are that light.
+ */
+const LIGHTEST_PIECE = [
+  { kind: /\b(?:beer|ale|lager|ipa|stout|cider|seltzer|soda|cola|water|juice|lemonade|iced tea|iced coffee|energy drink|sports drink)\b/i,
+    not: /\b(?:creamer|enhancer|concentrate|mix|pops?|bars?)\b/i, min: 4, unit: 'fl oz' },
+  { kind: /\bgreek yogurt\b|\byogurt\b.*\bcups?\b|\bgreek\b.*\byogurt\b/i, not: /\b(?:bars?|covered|coated|tubes?|bites)\b/i, min: 2 },
+  { kind: /\b(?:frozen dairy dessert|ice cream) (?:bars|sandwiches|cones)\b/i, not: /\bmini/i, min: 0.9 },
+  { kind: /\b(?:cereal|granola|protein|treat|wafer|snack|nut) bars\b/i, not: /\b(?:mini|candy)/i, min: 0.5, unit: 'oz' },
+  { kind: /\b(?:burgers|patties)\b/i, not: /\b(?:sausage|mini|sliders?)\b/i, min: 1.2, unit: 'oz' },
+  { kind: /\bhoagie rolls\b/i, min: 1, unit: 'oz' },
+  { kind: /\b(?:biscuits?|(?:crescent|cinnamon|caramel|orange|dinner) rolls)\b/i, not: /\b(?:dog|tea|cookies?)\b/i, min: 0.3, unit: 'oz' },
+  { kind: /\bwaffles\b/i, not: /\bmini/i, min: 0.25, unit: 'oz' },
+  { kind: /\bpizza rolls\b|\bfrozen snacks\b/i, min: 0.2, unit: 'oz' },
+  { kind: /\b(?:tuna|ramen)\b/i, min: 2, unit: 'oz' },
+  { kind: /\bstring cheese\b/i, min: 0.5, unit: 'oz' },
+  { kind: /\bsandwich crackers\b/i, min: 0.5, unit: 'oz' },
+  { kind: /\b(?:creme|oatmeal) pies\b/i, not: /\bmini/i, min: 0.6, unit: 'oz' },
+  { kind: /\b(?:popcorn|chips|crisps|pretzels)\b.*\b(?:multipack|variety pack)\b/i, min: 0.3, unit: 'oz' },
+  { kind: /\bfruit (?:flavored )?snacks\b/i, min: 0.3, unit: 'oz' },
+  { kind: /\bto go\b.*\b(?:spread|peanut butter|hummus)\b/i, min: 0.5, unit: 'oz' },
+  { kind: /\bgravy mix\b/i, min: 0.4, unit: 'oz' },
+  { kind: /\byeast\b/i, min: 0.15, unit: 'oz' },
+];
+
+function extractPieceSize(productName) {
+  const m = productName.match(/^(.*?),?\s*\b(\d+)\s*(?:ct|pk)\s+\/\s+(\d*\.?\d+)\s*(fl oz|oz)\.?\s*$/i);
+  if (!m) return null;
+  const name = m[1], count = parseInt(m[2], 10), each = parseFloat(m[3]), unit = m[4].toLowerCase();
+  if (!(count > 1) || !(each > 0 && each <= 34)) return null;
+  // A different size earlier in the name ("Biscuits, 16.3 oz, 8 ct / 2.04 oz") is the whole pack; that one is used
+  const earlier = name.match(/(\d*\.?\d+)\s*(?:fl\.?\s*)?oz\b/i);
+  if (earlier && parseFloat(earlier[1]) !== each) return null;
+  const type = LIGHTEST_PIECE.find(t => (!t.unit || t.unit === unit) && t.kind.test(name) && !(t.not && t.not.test(name)));
+  return type && each / count < type.min ? { size: `${count} x ${each} ${unit}`, value: count * each, unit } : null;
+}
+
+/**
+ * Write fractions in front of a unit as decimals: "9 3/8 oz" is 9.375 oz and "1/2 gal" is 0.5 gal. The size
+ * patterns below only know decimals, so they read those as 8 oz and 2 gal. Only halves, thirds, quarters,
+ * eighths and sixteenths in lowest terms count: "4/30 fl oz" is a pack of four, and "93/7" is lean and fat.
+ */
+function fractionsToDecimals(productName) {
+  const chars = { '\u00bd': '1/2', '\u2153': '1/3', '\u2154': '2/3', '\u00bc': '1/4', '\u00be': '3/4',
+    '\u215b': '1/8', '\u215c': '3/8', '\u215d': '5/8', '\u215e': '7/8' };
+  return productName
+    .replace(/[\u00bd\u2153\u2154\u00bc\u00be\u215b-\u215e]/g, c => ` ${chars[c]}`)
+    .replace(/(?<![\d.\/])(?:(\d+)(?:\s+|\s?-\s?))?(\d{1,2})\s?[\/\u2044]\s?(2|3|4|8|16)(?=[\s-]*(?:gal|fl\.?\s*oz|fluid|oz|ounce|lb|pound)[a-z]*\b)/gi,
+      (text, whole, top, bottom) => {
+        const lowest = +top < +bottom && (bottom === '3' || top % 2 === 1);
+        return lowest ? String(Math.round((+(whole || 0) + top / bottom) * 10000) / 10000) : text;
+      });
+}
+
+/**
  * Extract size/quantity information from product name
  * Returns an object with { size: string, value: number, unit: string } or null if not found
  */
 function extractSizeFromProductName(productName) {
   if (!productName) return null;
+  productName = fractionsToDecimals(productName);
 
   // Patterns to match various size formats in product names
   // Order matters - more specific patterns first
@@ -102,6 +160,10 @@ function extractSizeFromProductName(productName) {
   // Multipacks where the name says the size is per bottle, can or cup
   const multipack = extractMultipackSize(productName);
   if (multipack) return multipack;
+
+  // Multipacks where the size can only be one piece, going by the kind of product
+  const pieces = extractPieceSize(productName);
+  if (pieces) return pieces;
 
   // Packs and a total count: "4pk/496ct" is 496 in all, not 4
   const packCountMatch = productName.match(/\b\d+\s*(?:pk|pack)\s*\/\s*(\d+)\s*(?:ct|count)\b/i);
@@ -175,6 +237,11 @@ function extractSizeFromProductName(productName) {
     if (value > 0) {
       return { size: `${value} sheets`, value: value, unit: 'sheet' };
     }
+  }
+
+  // "Half Gallon" with no number anywhere ("Apple Cider, Half Gallon")
+  if (/\bhalf[\s-]gal(?:lon)?\b/i.test(productName)) {
+    return { size: '0.5 gal', value: 0.5, unit: 'gal' };
   }
 
   return null;

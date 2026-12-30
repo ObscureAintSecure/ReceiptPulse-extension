@@ -16,6 +16,7 @@ Found by inspecting the signed-in page `https://www.kroger.com/mypurchases` (Dec
 `displayInfo.description`, `displayInfo.customerFacingSize` ("16 oz"), `isWeighted`, `itemType` (NORMAL | FUEL), `quantityInfo.received`, `pricingInfo.totalPricePaid` / `unitPricePaid` / `originalUnitPrice` / `priceModifiers` ("USD x.xx" strings), `upc`.
 - Weighed items: `received` is the weight in lb, `unitPricePaid` is per lb.
 - Fuel: `received` is gallons, `unitPricePaid` is per gallon.
+- `customerFacingSize` also comes as "1/2 gal", "9 3/8 oz" and "8 ct / 16 oz". After the slash it is usually the whole pack, but sometimes one piece ("8 ct / 1.3 oz" bars). `LIGHTEST_PIECE` in `excel_export.js` tells them apart by kind of product; kinds it doesn't list keep the size as written.
 
 ## Totals
 
