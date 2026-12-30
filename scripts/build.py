@@ -1,6 +1,6 @@
 """Build the store packages from extension/ (run from anywhere: python scripts/build.py).
 
-  dist/receiptpulse-<version>.zip          Chrome Web Store (also Edge, Brave)
+  dist/receiptpulse-<version>-chrome.zip   Chrome Web Store (also Edge, Brave)
   dist/receiptpulse-<version>-firefox.zip  addons.mozilla.org
 
 Both hold the same file names. Two differ for Firefox: manifest.json (no extension service workers, an
@@ -56,7 +56,7 @@ if __name__ == "__main__":
     manifest = json.loads(text)
     DIST.mkdir(exist_ok=True)
     base = f"receiptpulse-{manifest['version']}"
-    build(DIST / f"{base}.zip", {})
+    build(DIST / f"{base}-chrome.zip", {})
     build(DIST / f"{base}-firefox.zip", {
         "manifest.json": json.dumps(firefox_manifest(manifest), indent=2) + "\n",
         "exceljs.bare.min.js": firefox_exceljs(),
